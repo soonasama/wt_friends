@@ -4457,6 +4457,17 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function wtLocalDateStr(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function wtTodayStr() {
+  return wtLocalDateStr(new Date());
+}
+function wtCurrentMonthStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function renderTeamClubView(t, A, tc, th) {
   const S = Store;
   const sub = subtabs('tclub', [
@@ -4533,7 +4544,7 @@ function renderTeamClubView(t, A, tc, th) {
             <option value="모임">🍻 팀 회식·납회식·모임</option>
             <option value="방학">🏖️ 팀 방학·휴식 (확인 투표)</option>
           </select>
-          <input type="date" id="evInDate" value="${new Date().toISOString().slice(0,10)}" required>
+          <input type="date" id="evInDate" value="${wtTodayStr()}" required>
           <input type="time" id="evInTime" value="10:00" required>
           <input type="text" id="evInVenue" placeholder="장소/구장 (예: 살곶이 야구장)" required>
         </div>
@@ -4546,97 +4557,152 @@ function renderTeamClubView(t, A, tc, th) {
       </form>
 
       <div class="grid" style="gap:12px">
-        ${data.events.length ? data.events.map(ev => {
-          const rsvp = ev.rsvp || {};
-          const isVacation = (ev.type === '방학' || ev.type === '휴식' || ev.type === '방학/휴식' || (ev.title && (ev.title.includes('방학') || ev.title.includes('휴식기') || ev.title.includes('재충전'))));
-          const myStatus = rsvp[me] || '';
-          const isMyConfirmed = myStatus === 'in' || myStatus === 'car' || myStatus === 'ok';
-          const inList = Object.entries(rsvp).filter(([,v]) => v === 'in' || v === 'car' || v === 'ok');
-          const carList = Object.entries(rsvp).filter(([,v]) => v === 'car');
-          const outList = Object.entries(rsvp).filter(([,v]) => v === 'out');
-          const tbdList = Object.entries(rsvp).filter(([,v]) => v === 'tbd');
+        ${(() => {
+          const todayKey = wtTodayStr();
+          const normEvDate = (ev) => String(ev.date || '').trim().replace(/\./g, '-').slice(0, 10);
+          const evSortKey = (ev) => `${normEvDate(ev)} ${String(ev.time || '00:00')}`;
+          const allEvents = Array.isArray(data.events) ? data.events : [];
+          const upcomingEvents = allEvents
+            .filter(ev => {
+              const d = normEvDate(ev);
+              return !d || !/^\d{4}-\d{2}-\d{2}$/.test(d) || d >= todayKey;
+            })
+            .sort((a, b) => evSortKey(a).localeCompare(evSortKey(b)));
+          const pastEvents = allEvents
+            .filter(ev => {
+              const d = normEvDate(ev);
+              return !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && d < todayKey;
+            })
+            .sort((a, b) => evSortKey(b).localeCompare(evSortKey(a)));
 
-          return `
-            <div class="ev-card" style="--tc:${isVacation ? '#0284c7' : tc}">
-              <div class="ev-top" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px">
-                <div style="flex:1 1 auto;min-width:0">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
-                    <span class="ev-badge ${isVacation ? 'vacation' : esc(ev.type)}" style="font-weight:800">${isVacation ? '🏖️ 팀 방학·휴식' : esc(ev.type)}</span>
-                  </div>
-                  <div class="ev-title" style="font-size:14.5px;font-weight:700;color:var(--ink);line-height:1.35;word-break:keep-all;letter-spacing:-0.01em">${esc(ev.title)}</div>
-                </div>
-                ${isAdmin() ? `
-                <div style="flex:0 0 auto;display:flex;align-items:center;gap:6px;padding-top:2px">
-                  <button type="button" class="ev-edit-btn" data-ev-edit="${esc(ev.id)}" title="일정 내용 수정">✏️ 수정</button>
-                  <button type="button" class="ev-del-btn" data-ev-del="${esc(ev.id)}" data-team-id="${esc(t.id)}" title="일정 삭제">🗑️ 삭제</button>
-                </div>
-                ` : ''}
-              </div>
-              <div class="ev-meta" style="font-size:13px;color:var(--mute);margin-bottom:8px">
-                <span>🗓️ ${luDate(ev.date)} (${WD[luDay(ev.date)]||''}) ${esc(ev.time)}</span>
-                <span> · 📍 ${esc(ev.venue || '각자 휴식')}</span>
-                ${isVacation ? `
-                  <span> · 👥 공지 확인 <b>${inList.length}명</b> 완료</span>
-                ` : `
-                  <span> · 👥 참석 <b style="color:#10b981">${inList.length}명</b>${carList.length ? ` (🚗 차량지원 ${carList.length}대)` : ''} · 불참 ${outList.length}명</span>
-                `}
-              </div>
-              ${ev.note ? `
-              <div class="ev-memo-box" style="background:var(--chip);color:var(--ink);padding:8px 12px;border-radius:8px;border-left:3px solid #3b82f6;margin-bottom:10px;font-size:12px;line-height:1.45">
-                <div style="font-weight:800;color:var(--ink);margin-bottom:3px;display:flex;align-items:center;gap:4px">
-                  <span>💡</span> <span>공지 / 메모</span>
-                </div>
-                <div style="color:var(--sub);word-break:keep-all;line-height:1.4">
-                  ${esc(ev.note)}
-                </div>
-              </div>` : ''}
+          const renderEventCard = (ev, isPast) => {
+            const rsvp = ev.rsvp || {};
+            const isVacation = (ev.type === '방학' || ev.type === '휴식' || ev.type === '방학/휴식' || (ev.title && (ev.title.includes('방학') || ev.title.includes('휴식기') || ev.title.includes('재충전'))));
+            const myStatus = rsvp[me] || '';
+            const isMyConfirmed = myStatus === 'in' || myStatus === 'car' || myStatus === 'ok';
+            const inList = Object.entries(rsvp).filter(([,v]) => v === 'in' || v === 'car' || v === 'ok');
+            const carList = Object.entries(rsvp).filter(([,v]) => v === 'car');
+            const outList = Object.entries(rsvp).filter(([,v]) => v === 'out');
+            const tbdList = Object.entries(rsvp).filter(([,v]) => v === 'tbd');
 
-              <div class="ev-rsvp-box" style="background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:12px">
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;color:var(--ink);margin-bottom:8px;gap:8px">
-                  <div style="display:flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    <span>🙋‍♀️</span>
-                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${me ? esc(me) + '님' : '선수 본인'}</b>의 ${isVacation ? '일정 확인' : '참석 투표'}</span>
+            return `
+              <div class="ev-card${isPast ? ' is-past' : ''}" style="--tc:${isPast ? '#64748b' : (isVacation ? '#0284c7' : tc)}">
+                <div class="ev-top" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px">
+                  <div style="flex:1 1 auto;min-width:0">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px">
+                      <span class="ev-badge ${isVacation ? 'vacation' : esc(ev.type)}" style="font-weight:800">${isVacation ? '🏖️ 팀 방학·휴식' : esc(ev.type)}</span>
+                      ${isPast ? '<span class="wt-past-pill">종료된 일정</span>' : ''}
+                    </div>
+                    <div class="ev-title" style="font-size:14.5px;font-weight:700;color:var(--ink);line-height:1.35;word-break:keep-all;letter-spacing:-0.01em">${esc(ev.title)}</div>
                   </div>
-                  <span style="flex:0 0 auto;white-space:nowrap;font-size:11.5px;font-weight:800;color:${isMyConfirmed || myStatus ? '#10b981' : 'var(--mute)'};padding:2px 8px;border-radius:6px;background:${isMyConfirmed || myStatus ? 'rgba(16,185,129,0.1)' : 'var(--chip)'}">
-                    ${isMyConfirmed ? '✓ 확인 완료' : (myStatus ? '✓ 투표 완료' : '미확인')}
-                  </span>
+                  ${isAdmin() ? `
+                  <div style="flex:0 0 auto;display:flex;align-items:center;gap:6px;padding-top:2px">
+                    <button type="button" class="ev-edit-btn" data-ev-edit="${esc(ev.id)}" title="일정 내용 수정">✏️ 수정</button>
+                    <button type="button" class="ev-del-btn" data-ev-del="${esc(ev.id)}" data-team-id="${esc(t.id)}" title="일정 삭제">🗑️ 삭제</button>
+                  </div>
+                  ` : ''}
                 </div>
-                ${isVacation ? `
-                  <div class="ev-rsvp-btns vacation">
-                    <button type="button" class="rsvp-b in ${isMyConfirmed ? 'on' : ''}" data-rsvp="${esc(ev.id)}:in" style="width:fit-content;max-width:100%;min-width:180px;height:34px;padding:0 14px;font-size:12px;font-weight:700;border-radius:8px;margin:0 auto 8px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(16,185,129,0.25)">
-                      ${isMyConfirmed ? '✓ 공지 확인 완료 (충전 중 🏖️)' : '👍 공지 확인했습니다'} (${inList.length}명)
-                    </button>
+                <div class="ev-meta" style="font-size:13px;color:var(--mute);margin-bottom:8px">
+                  <span>🗓️ ${luDate(ev.date)} (${WD[luDay(ev.date)]||''}) ${esc(ev.time)}</span>
+                  <span> · 📍 ${esc(ev.venue || '각자 휴식')}</span>
+                  ${isVacation ? `
+                    <span> · 👥 공지 확인 <b>${inList.length}명</b> 완료</span>
+                  ` : `
+                    <span> · 👥 참석 <b style="color:#10b981">${inList.length}명</b>${carList.length ? ` (🚗 차량지원 ${carList.length}대)` : ''} · 불참 ${outList.length}명</span>
+                  `}
+                </div>
+                ${ev.note ? `
+                <div class="ev-memo-box" style="background:var(--chip);color:var(--ink);padding:8px 12px;border-radius:8px;border-left:3px solid #3b82f6;margin-bottom:10px;font-size:12px;line-height:1.45">
+                  <div style="font-weight:800;color:var(--ink);margin-bottom:3px;display:flex;align-items:center;gap:4px">
+                    <span>💡</span> <span>공지 / 메모</span>
                   </div>
-                  <div class="ev-who-grid" style="display:flex !important;flex-wrap:wrap !important;gap:6px !important;align-items:center !important;justify-content:center !important;margin-top:6px !important">
-                    ${inList.length ? inList.map(([nm]) => `<span class="ev-pchip in" style="flex:0 0 auto !important;padding:4px 10px !important;font-size:12px !important;font-weight:700 !important;border-radius:6px !important;width:auto !important">👍 ${esc(nm)}</span>`).join('') : '<span class="sub" style="text-align:center;padding:8px;width:100%">아직 확인한 선수가 없습니다. 첫 번째로 확인을 눌러보세요!</span>'}
+                  <div style="color:var(--sub);word-break:keep-all;line-height:1.4">
+                    ${esc(ev.note)}
                   </div>
-                ` : `
-                  <div class="ev-rsvp-btns">
-                    <button type="button" class="rsvp-b in ${(myStatus==='in'||myStatus==='car')?'on':''}" data-rsvp="${esc(ev.id)}:in">⭕ 참석 (${inList.length})</button>
-                    <button type="button" class="rsvp-b car ${myStatus==='car'?'on':''}" data-rsvp="${esc(ev.id)}:car">🚗 차량지원 (${carList.length})</button>
-                    <button type="button" class="rsvp-b out ${myStatus==='out'?'on':''}" data-rsvp="${esc(ev.id)}:out">❌ 불참 (${outList.length})</button>
-                    <button type="button" class="rsvp-b tbd ${myStatus==='tbd'?'on':''}" data-rsvp="${esc(ev.id)}:tbd">❓ 미정 (${tbdList.length})</button>
-                  </div>
-                  <div class="ev-who-grid">
-                    ${inList.length ? inList.map(([nm, st]) => `<span class="ev-pchip ${st}">${st==='car'?'🚗':'✓'} ${esc(nm)}</span>`).join('') : '<span class="sub" style="grid-column:1/-1;text-align:center;padding:8px">아직 참석 투표한 선수가 없습니다. 첫 번째로 참석을 눌러보세요!</span>'}
-                  </div>
-                `}
-              </div>
+                </div>` : ''}
 
-              <div class="ev-foot" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
-                ${isVacation ? `
-                  <div class="sub" style="color:#0284c7;font-weight:700;font-size:12px;line-height:1.45;word-break:keep-all">🏖️ 팀 방학·휴식 기간입니다!<br>푹 쉬고 재충전하세요.</div>
-                ` : `
-                  <span class="sub" style="font-weight:700">참석 인원 ${inList.length}명${inList.length>=9?' (9명 라인업 구성 가능 ✓)':` (9명까지 ${Math.max(0,9-inList.length)}명 더 필요)`}</span>
-                `}
-                <div style="display:flex;gap:6px;flex-wrap:wrap">
-                  <button type="button" class="cl-btn ghost sm" data-ev-share="${esc(ev.id)}">💬 카톡 공지 문구 복사</button>
-                  ${!isVacation ? `<button type="button" class="cl-btn sm pri btn-action-green" style="background:#10b981 !important;color:#ffffff !important;font-weight:800" data-ev-lineup="${esc(ev.id)}">📋 참석자로 라인업 바로 짜기 ›</button>` : ''}
+                <div class="ev-rsvp-box" style="background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:12px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:800;color:var(--ink);margin-bottom:8px;gap:8px">
+                    <div style="display:flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                      <span>🙋‍♀️</span>
+                      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${me ? esc(me) + '님' : '선수 본인'}</b>의 ${isVacation ? '일정 확인' : '참석 투표'}</span>
+                    </div>
+                    <span style="flex:0 0 auto;white-space:nowrap;font-size:11.5px;font-weight:800;color:${isMyConfirmed || myStatus ? '#10b981' : 'var(--mute)'};padding:2px 8px;border-radius:6px;background:${isMyConfirmed || myStatus ? 'rgba(16,185,129,0.1)' : 'var(--chip)'}">
+                      ${isMyConfirmed ? '✓ 확인 완료' : (myStatus ? '✓ 투표 완료' : '미확인')}
+                    </span>
+                  </div>
+                  ${isVacation ? `
+                    <div class="ev-rsvp-btns vacation">
+                      <button type="button" class="rsvp-b in ${isMyConfirmed ? 'on' : ''}" data-rsvp="${esc(ev.id)}:in" style="width:fit-content;max-width:100%;min-width:180px;height:34px;padding:0 14px;font-size:12px;font-weight:700;border-radius:8px;margin:0 auto 8px;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(16,185,129,0.25)">
+                        ${isMyConfirmed ? '✓ 공지 확인 완료 (충전 중 🏖️)' : '👍 공지 확인했습니다'} (${inList.length}명)
+                      </button>
+                    </div>
+                    <div class="ev-who-grid" style="display:flex !important;flex-wrap:wrap !important;gap:6px !important;align-items:center !important;justify-content:center !important;margin-top:6px !important">
+                      ${inList.length ? inList.map(([nm]) => `<span class="ev-pchip in" style="flex:0 0 auto !important;padding:4px 10px !important;font-size:12px !important;font-weight:700 !important;border-radius:6px !important;width:auto !important">👍 ${esc(nm)}</span>`).join('') : '<span class="sub" style="text-align:center;padding:8px;width:100%">아직 확인한 선수가 없습니다. 첫 번째로 확인을 눌러보세요!</span>'}
+                    </div>
+                  ` : `
+                    <div class="ev-rsvp-btns">
+                      <button type="button" class="rsvp-b in ${(myStatus==='in'||myStatus==='car')?'on':''}" data-rsvp="${esc(ev.id)}:in">⭕ 참석 (${inList.length})</button>
+                      <button type="button" class="rsvp-b car ${myStatus==='car'?'on':''}" data-rsvp="${esc(ev.id)}:car">🚗 차량지원 (${carList.length})</button>
+                      <button type="button" class="rsvp-b out ${myStatus==='out'?'on':''}" data-rsvp="${esc(ev.id)}:out">❌ 불참 (${outList.length})</button>
+                      <button type="button" class="rsvp-b tbd ${myStatus==='tbd'?'on':''}" data-rsvp="${esc(ev.id)}:tbd">❓ 미정 (${tbdList.length})</button>
+                    </div>
+                    <div class="ev-who-grid">
+                      ${inList.length ? inList.map(([nm, st]) => `<span class="ev-pchip ${st}">${st==='car'?'🚗':'✓'} ${esc(nm)}</span>`).join('') : '<span class="sub" style="grid-column:1/-1;text-align:center;padding:8px">아직 참석 투표한 선수가 없습니다. 첫 번째로 참석을 눌러보세요!</span>'}
+                    </div>
+                  `}
+                </div>
+
+                <div class="ev-foot" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;border-top:1px dashed var(--line);padding-top:10px">
+                  ${isVacation ? `
+                    <div class="sub" style="color:#0284c7;font-weight:700;font-size:12px;line-height:1.45;word-break:keep-all">🏖️ 팀 방학·휴식 기간입니다!<br>푹 쉬고 재충전하세요.</div>
+                  ` : `
+                    <span class="sub" style="font-weight:700">참석 인원 ${inList.length}명${inList.length>=9?' (9명 라인업 구성 가능 ✓)':` (9명까지 ${Math.max(0,9-inList.length)}명 더 필요)`}</span>
+                  `}
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button type="button" class="cl-btn ghost sm" data-ev-share="${esc(ev.id)}">💬 카톡 공지 문구 복사</button>
+                    ${!isVacation ? `<button type="button" class="cl-btn sm pri btn-action-green" style="background:#10b981 !important;color:#ffffff !important;font-weight:800" data-ev-lineup="${esc(ev.id)}">📋 참석자로 라인업 바로 짜기 ›</button>` : ''}
+                  </div>
                 </div>
               </div>
+            `;
+          };
+
+          if (!allEvents.length) {
+            return '<div class="empty" style="padding:26px 16px;text-align:center;color:var(--ink2);background:var(--card);border:1px dashed var(--line);border-radius:12px">등록된 팀 일정이 없습니다.<br>우측 상단의 <b>[＋ 새 일정·투표 만들기]</b>를 눌러 첫 일정을 등록해보세요!</div>';
+          }
+
+          const upcomingHtml = upcomingEvents.length
+            ? upcomingEvents.map(ev => renderEventCard(ev, false)).join('')
+            : '<div class="empty" style="padding:18px 14px;text-align:center;color:var(--sub);background:var(--card);border:1px dashed var(--line);border-radius:12px;font-size:13px">현재 예정된 팀 일정이 없습니다. 지난 일정은 아래 보관함에서 펼쳐서 확인하실 수 있습니다.</div>';
+
+          const pastOpen = !!UI.showPastEvents;
+          const latestPastDate = pastEvents.length ? normEvDate(pastEvents[0]).replace(/-/g, '.') : '';
+          const pastHtml = pastEvents.length ? `
+            <div class="wt-past-wrap${pastOpen ? ' is-open' : ''}">
+              <button type="button" class="wt-past-toggle" id="btnTogglePastEvents" data-toggle-past-events aria-expanded="${pastOpen ? 'true' : 'false'}">
+                <div class="wt-past-toggle-left">
+                  <span class="wt-past-title">📦 지난 일정 보관함</span>
+                  <span class="wt-past-count">${pastEvents.length}건</span>
+                  ${latestPastDate ? `<span class="wt-past-sub">최근 ${latestPastDate}</span>` : ''}
+                </div>
+                <span class="wt-past-action">${pastOpen ? '접기 ▴' : '펼쳐보기 ▾'}</span>
+              </button>
+              ${pastOpen ? `
+                <div class="wt-past-list">
+                  ${pastEvents.map(ev => renderEventCard(ev, true)).join('')}
+                  ${pastEvents.length >= 2 ? `
+                    <div style="text-align:center;padding-top:4px">
+                      <button type="button" class="cl-btn ghost sm" data-toggle-past-events style="font-size:12px;padding:6px 14px">▴ 지난 일정 접기</button>
+                    </div>
+                  ` : ''}
+                </div>
+              ` : ''}
             </div>
-          `;
-        }).join('') : '<div class="empty" style="padding:26px 16px;text-align:center;color:var(--ink2);background:var(--card);border:1px dashed var(--line);border-radius:12px">등록된 팀 일정이 없습니다.<br>우측 상단의 <b>[＋ 새 일정·투표 만들기]</b>를 눌러 첫 일정을 등록해보세요!</div>'}
+          ` : '';
+
+          return upcomingHtml + pastHtml;
+        })()}
       </div>
     `;
   }
@@ -4807,9 +4873,10 @@ function renderClubCalendarSection(t, data, tc, me) {
   const games = S.gamesOf(t) || [];
   const rosterPlayers = S.players.filter(p => p.team === t);
   
-  // 현재 보고 있는 월 (UI.calMonth: YYYY-MM) - 2026년 11월 기준
+  // 현재 보고 있는 월 (UI.calMonth: YYYY-MM) - 접속한 오늘 날짜의 월 자동 표시
+  const curMonthDefault = wtCurrentMonthStr();
   if (!UI.calMonth) {
-    UI.calMonth = '2026-11';
+    UI.calMonth = curMonthDefault;
   }
   const [curY, curM] = UI.calMonth.split('-').map(Number);
 
@@ -4823,7 +4890,7 @@ function renderClubCalendarSection(t, data, tc, me) {
     for (let i = 0; i < 7; i++) {
       const target = new Date(monday);
       target.setDate(monday.getDate() + i);
-      dates.push(target.toISOString().slice(0, 10));
+      dates.push(wtLocalDateStr(target));
     }
     return dates;
   };
@@ -4908,7 +4975,7 @@ function renderClubCalendarSection(t, data, tc, me) {
     calCells.push({ dayNum, isCur: false });
   }
   // 이번 달 채우기
-  const todayStr = '2026-11-11';
+  const todayStr = wtTodayStr();
   for (let d = 1; d <= totalDays; d++) {
     const dayStr = String(d).padStart(2, '0');
     const mStr = String(curM).padStart(2, '0');
@@ -4988,7 +5055,7 @@ function renderClubCalendarSection(t, data, tc, me) {
         <div class="wt-sec-title-wrap">
           <div style="display:flex;align-items:center;gap:8px">
             <span class="wt-sec-badge" style="background:#fef3c7;color:#b45309">🗓️ 월간 달력</span>
-            <span class="wt-sec-title">2026 시즌 통합 캘린더</span>
+            <span class="wt-sec-title">${curY}년 ${curM}월 통합 캘린더</span>
           </div>
           <span class="wt-sec-desc">KBSA 공식 경기, 구단 훈련, 선수단 경조사 및 생일 일정을 달력에서 한눈에 확인합니다.</span>
         </div>
@@ -4996,7 +5063,12 @@ function renderClubCalendarSection(t, data, tc, me) {
       <div class="cal-wrap">
       <div class="cal-nav" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px">
         <button type="button" class="cl-btn ghost sm cal-nav-btn" id="btnCalPrevMonth" title="이전 달" style="min-width:36px;height:34px;padding:0 8px;font-size:16px;font-weight:800;border-radius:8px">‹</button>
-        <div class="cal-month-title" style="font-size:16px;font-weight:800;color:var(--ink);letter-spacing:-0.02em;white-space:nowrap;text-align:center">2026 WT 캘린더</div>
+        <div class="cal-month-center">
+          <div class="cal-month-title">${curY}년 ${curM}월</div>
+          ${UI.calMonth !== curMonthDefault
+            ? '<button type="button" class="cal-today-btn" id="btnCalToday" title="이번 달로 이동">오늘</button>'
+            : '<span class="cal-now-pill">이번 달</span>'}
+        </div>
         <button type="button" class="cl-btn ghost sm cal-nav-btn" id="btnCalNextMonth" title="다음 달" style="min-width:36px;height:34px;padding:0 8px;font-size:16px;font-weight:800;border-radius:8px">›</button>
       </div>
 
@@ -6361,7 +6433,7 @@ function bindTeamClubView() {
   const btnPrevM = document.getElementById('btnCalPrevMonth');
   if (btnPrevM) {
     btnPrevM.onclick = () => {
-      let [y, m] = (UI.calMonth || '2026-11').split('-').map(Number);
+      let [y, m] = (UI.calMonth || wtCurrentMonthStr()).split('-').map(Number);
       m = m - 1;
       if (m < 1) { m = 12; y--; }
       UI.calMonth = `${y}-${String(m).padStart(2, '0')}`;
@@ -6371,13 +6443,28 @@ function bindTeamClubView() {
   const btnNextM = document.getElementById('btnCalNextMonth');
   if (btnNextM) {
     btnNextM.onclick = () => {
-      let [y, m] = (UI.calMonth || '2026-11').split('-').map(Number);
+      let [y, m] = (UI.calMonth || wtCurrentMonthStr()).split('-').map(Number);
       m = m + 1;
       if (m > 12) { m = 1; y++; }
       UI.calMonth = `${y}-${String(m).padStart(2, '0')}`;
       re();
     };
   }
+  const btnCalToday = document.getElementById('btnCalToday');
+  if (btnCalToday) {
+    btnCalToday.onclick = () => {
+      UI.calMonth = wtCurrentMonthStr();
+      UI.selectedCalDate = wtTodayStr();
+      re();
+    };
+  }
+  // 지난 일정 보관함 접기/펼치기 토글
+  $app.querySelectorAll('[data-toggle-past-events]').forEach(btn => {
+    btn.onclick = () => {
+      UI.showPastEvents = !UI.showPastEvents;
+      re();
+    };
+  });
 
   // 날짜 클릭 시 상세 일정 갱신 (선택 날짜 활성화)
   $app.querySelectorAll('[data-cal-date]').forEach(cell => {
@@ -6437,7 +6524,7 @@ function bindTeamClubView() {
   if (calDayForm) {
     calDayForm.onsubmit = (e) => {
       e.preventDefault();
-      const selDate = UI.selectedCalDate || '2026-11-14';
+      const selDate = UI.selectedCalDate || wtTodayStr();
       const type = document.getElementById('calInType')?.value || '훈련';
       const time = document.getElementById('calInTime')?.value || '10:00';
       const venue = document.getElementById('calInVenue')?.value.trim() || '살곶이 야구장';
@@ -7232,7 +7319,7 @@ function bindTeamClubView() {
             const validTypes = ['훈련', '자체경기', '공식대회', '연맹행사', '모임', '방학'];
             selType.value = validTypes.includes(ev.type) ? ev.type : '훈련';
           }
-          if (inDate) inDate.value = ev.date || new Date().toISOString().slice(0, 10);
+          if (inDate) inDate.value = ev.date || wtTodayStr();
           if (inTime) inTime.value = ev.time || '10:00';
           if (inVenue) inVenue.value = ev.venue || '';
           if (inTitle) inTitle.value = ev.title || '';

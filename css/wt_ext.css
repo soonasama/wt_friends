@@ -735,3 +735,157 @@ select.wt-arch-sel {
   letter-spacing: 2px;
   word-break: keep-all;
 }
+
+/* 월간 캘린더 연·월 헤더 및 오늘 버튼 */
+.cal-month-center {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cal-month-center .cal-month-title {
+  font-size: 17px;
+  font-weight: 900;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  text-align: center;
+}
+.cal-now-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+  line-height: 1.2;
+}
+[data-theme="light"] .cal-now-pill {
+  background: #dcfce7;
+  color: #047857;
+}
+.cal-today-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.1);
+  color: #10b981;
+  cursor: pointer;
+  line-height: 1.2;
+  transition: all 0.15s ease;
+}
+.cal-today-btn:hover {
+  background: #10b981;
+  color: #ffffff;
+}
+[data-theme="light"] .cal-today-btn {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #6ee7b7;
+}
+[data-theme="light"] .cal-today-btn:hover {
+  background: #10b981;
+  color: #ffffff;
+}
+
+/* 지난 일정 접기·펼치기 보관함 */
+.wt-past-wrap {
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--chip);
+  overflow: hidden;
+}
+.wt-past-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 15px;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.15s ease;
+}
+.wt-past-toggle:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+.wt-past-toggle-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.wt-past-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.wt-past-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.2);
+  color: var(--ink2);
+}
+.wt-past-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mute);
+}
+.wt-past-action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.wt-past-list {
+  display: grid;
+  gap: 12px;
+  padding: 0 12px 14px;
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+.ev-card.is-past {
+  opacity: 0.9;
+}
+.wt-past-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: rgba(100, 116, 139, 0.18);
+  color: var(--sub);
+}
+[data-theme="light"] .wt-past-pill {
+  background: #e2e8f0;
+  color: #475569;
+}
