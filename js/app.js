@@ -4029,6 +4029,20 @@ function openClubAwardStudio(teamId) {
 const WT_GAS_URL = 'https://script.google.com/macros/s/AKfycbxfUMGdrtriUPlCTRoE442KTiq3A_vhAN4OqLFNoSXZjNipzs3SipPfV_UfvXGhGgGV/exec';
 window.WT_GOOGLE_SHEET_URL = WT_GAS_URL;
 
+function wtWaitFB(timeoutMs = 5000) {
+  if (window.WT_FB && window.WT_FB.enabled) return Promise.resolve(window.WT_FB);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (fb) => { if (!done) { done = true; resolve(fb || null); } };
+    const onReady = () => finish(window.WT_FB);
+    window.addEventListener('wt:fb-ready', onReady, { once: true });
+    setTimeout(() => {
+      window.removeEventListener('wt:fb-ready', onReady);
+      finish(window.WT_FB || null);
+    }, timeoutMs);
+  });
+}
+
 function wtShowSyncToast(msg, kind) {
   try {
     let el = document.getElementById('wtSyncToast');
@@ -4060,6 +4074,68 @@ const ClubStore = {
   _rsvpLocks: {},
   _lastSaveAt: 0,
   _skipNextSync: false,
+  _fbSubStarted: false,
+
+  async startRealtimeSync(team) {
+    if (this._fbSubStarted) return;
+    const fb = await wtWaitFB(6000);
+    if (!fb || this._fbSubStarted) return;
+    this._fbSubStarted = true;
+    fb.subscribeTeam(team.id, (liveData) => {
+      if (!liveData) return;
+      if (this._savingCount > 0) return;
+      try {
+        liveData.events = this.sanitizeEvents(liveData.events);
+        const key = this.key + team.id;
+        const prevStr = localStorage.getItem(key);
+        const nextStr = JSON.stringify(liveData);
+        if (prevStr !== nextStr) {
+          localStorage.setItem(key, nextStr);
+          const act = document.activeElement;
+          if (act && (act.tagName === 'INPUT' || act.tagName === 'TEXTAREA' || act.tagName === 'SELECT' || act.isContentEditable)) {
+            return;
+          }
+          const h = location.hash || '#/';
+          if (h === '#/' || h === '#/home' || h.startsWith('#/team/')) {
+            const y = window.scrollY;
+            this._skipNextSync = true;
+            render();
+            window.scrollTo(0, y);
+          }
+        }
+      } catch (e) {
+        console.warn('[ClubStore] realtime update apply failed:', e);
+      }
+    });
+  },
+
+  async backupToGoogleSheet(team) {
+    const url = this.getSheetUrl(team);
+    if (!url) return false;
+    const cur = this.getTeamData(team);
+    const copy = Object.assign({}, cur);
+    delete copy.manito;
+    const payload = JSON.stringify({ action: 'save', teamId: team.id, data: copy });
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: payload
+      });
+      if (res.ok) return true;
+    } catch (e) {
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: payload
+        });
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  },
 
   getSheetUrl(team) {
     try {
@@ -4090,10 +4166,23 @@ const ClubStore = {
   },
 
   async syncToSheet(team, data) {
-    const url = this.getSheetUrl(team);
-    if (!url) return false;
     this._savingCount++;
     this._lastSaveAt = Date.now();
+    try {
+      const fb = await wtWaitFB(4000);
+      if (fb) {
+        await fb.syncFullClubData(team.id, data);
+        return true;
+      }
+    } catch (fbErr) {
+      console.warn('[WT_FB] syncFullClubData failed, falling back to Sheet:', fbErr);
+    }
+    const url = this.getSheetUrl(team);
+    if (!url) {
+      this._savingCount = Math.max(0, this._savingCount - 1);
+      this._lastSaveAt = Date.now();
+      return false;
+    }
     const payload = JSON.stringify({ action: 'save', teamId: team.id, data });
     try {
       const res = await fetch(url, {
@@ -4113,7 +4202,6 @@ const ClubStore = {
       }
       return false;
     } catch(e) {
-      // CORS 리다이렉트 제한 브라우저(일부 인앱 브라우저)에서는 no-cors 폴백
       try {
         await fetch(url, {
           method: 'POST',
@@ -4149,85 +4237,62 @@ const ClubStore = {
     };
     persistLocal(copy);
 
-    const url = this.getSheetUrl(team);
-    if (!url) return { ok: true, mode: 'local' };
-
     this._savingCount++;
     this._lastSaveAt = Date.now();
-    const rsvpBody = JSON.stringify({
-      action: 'rsvp',
-      teamId: team.id,
-      eventId: String(evId),
-      playerName: String(playerName),
-      status: String(newStatus || ''),
-      eventSnapshot: evSnapshot || null
-    });
-
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: rsvpBody
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json && json.status === 'success') {
-          if (Array.isArray(json.events)) {
-            copy.events = this.sanitizeEvents(json.events);
+      const fb = await wtWaitFB(4000);
+      if (fb) {
+        const fbRes = await fb.saveRsvp(team.id, evId, playerName, newStatus, evSnapshot);
+        if (fbRes && fbRes.ok) {
+          if (fbRes.event && Array.isArray(copy.events)) {
+            const idx = copy.events.findIndex(x => String(x.id) === String(evId));
+            if (idx >= 0) copy.events[idx] = fbRes.event;
             persistLocal(copy);
           }
-          return { ok: true, mode: 'rsvp', events: copy.events };
+          return { ok: true, mode: 'firebase', event: fbRes.event };
         }
-        // 구버전 Apps Script가 아직 배포 중인 경우(Unknown action: rsvp) 기존 save로 자동 호환 폴백
-        if (json && json.status === 'error' && /Unknown action/i.test(String(json.message || ''))) {
-          const legacyOk = await this.syncToSheet(team, copy);
-          return { ok: legacyOk, mode: 'legacy_save', message: legacyOk ? '' : '시트 저장에 실패했습니다.' };
-        }
-        return { ok: false, message: (json && json.message) || '구글 시트 저장에 실패했습니다.' };
       }
-      return { ok: false, message: '서버 응답 오류 (' + res.status + ')' };
-    } catch (e) {
-      // 일부 인앱 브라우저 CORS 제한 시 no-cors 전송 후 실제 반영 검증
-      try {
-        await fetch(url, {
-          method: 'POST',
-          mode: 'no-cors',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: rsvpBody
-        });
-        await new Promise(r => setTimeout(r, 1800));
-        const verify = await this.fetchFromSheet(team, true);
-        if (verify && Array.isArray(verify.events)) {
-          const sv = verify.events.find(x => String(x.id) === String(evId));
-          const svStatus = sv && sv.rsvp ? (sv.rsvp[playerName] || '') : '';
-          if (sv && svStatus === String(newStatus || '')) {
-            return { ok: true, mode: 'rsvp_nocors', events: verify.events };
-          }
-        }
-        // 구버전 Apps Script가 rsvp를 무시했을 가능성 → 전체 save로 1회 폴백
-        const legacyOk = await this.syncToSheet(team, copy);
-        return { ok: legacyOk, mode: 'legacy_fallback' };
-      } catch (e2) {
-        console.warn('RSVP sync failed:', e2);
-        return { ok: false, message: '네트워크 연결을 확인해 주세요.' };
-      }
+    } catch (fbErr) {
+      console.warn('[WT_FB] saveRsvp error:', fbErr);
+      return { ok: false, message: (fbErr && fbErr.message) || 'Firebase 저장 중 오류가 발생했습니다.' };
     } finally {
       this._savingCount = Math.max(0, this._savingCount - 1);
       this._lastSaveAt = Date.now();
     }
+
+    // Firebase SDK 미로드 시 비상 구글 시트 폴백
+    const legacyOk = await this.syncToSheet(team, copy);
+    return { ok: legacyOk, mode: 'sheet_fallback', message: legacyOk ? '' : '저장에 실패했습니다.' };
   },
 
   async fetchFromSheet(team, force) {
+    const reqStart = Date.now();
+    try {
+      const fb = await wtWaitFB(4000);
+      if (fb) {
+        const d = await fb.fetchAll(team.id);
+        if (!force && (this._savingCount > 0 || this._lastSaveAt > reqStart || (Date.now() - this._lastSaveAt) < 4000)) {
+          return null;
+        }
+        if (d) {
+          d.events = this.sanitizeEvents(d.events);
+          try { localStorage.setItem(this.key + team.id, JSON.stringify(d)); } catch(e) {}
+          return d;
+        }
+      }
+    } catch (fbErr) {
+      console.warn('[WT_FB] fetchAll failed, falling back to Sheet:', fbErr);
+    }
+
     const url = this.getSheetUrl(team);
     if (!url) return null;
-    const reqStart = Date.now();
     try {
       const sep = url.includes('?') ? '&' : '?';
       const res = await fetch(`${url}${sep}action=get&teamId=${encodeURIComponent(team.id)}&t=${Date.now()}`);
       if (!res.ok) return null;
       const json = await res.json();
       if (!force && (this._savingCount > 0 || this._lastSaveAt > reqStart || (Date.now() - this._lastSaveAt) < 10000)) {
-        return null; // 저장 진행 중이거나 방금 저장한 로컬 변경사항 보호 (레이스 컨디션 방지)
+        return null;
       }
       if (json && json.status === 'success' && json.data) {
         const d = json.data;
@@ -4611,9 +4676,11 @@ function renderTeamClubView(t, A, tc, th) {
   ]);
   const data = ClubStore.getTeamData(t);
 
-  // 실시간 구글 시트 백그라운드 자동 동기화 (앱 열릴 때 시트의 최신 상태를 즉시 로드)
+  // Firebase Firestore 실시간 구독 시작 (다른 팀원이 투표하면 새로고침 없이 즉시 반영!)
+  ClubStore.startRealtimeSync(t);
+  // 실시간 백그라운드 동기화 (초기 진입 시 최신 데이터 확보)
   if (ClubStore._skipNextSync) { ClubStore._skipNextSync = false; }
-  else if (ClubStore.getSheetUrl(t) && ClubStore._savingCount === 0 && !ClubStore._isSyncing && (Date.now() - (ClubStore._lastSaveAt || 0) > 10000)) {
+  else if (!ClubStore._fbSubStarted && ClubStore._savingCount === 0 && !ClubStore._isSyncing && (Date.now() - (ClubStore._lastSaveAt || 0) > 4000)) {
     ClubStore._isSyncing = true;
     setTimeout(() => {
       ClubStore.fetchFromSheet(t).then(remoteData => {
@@ -4643,9 +4710,9 @@ function renderTeamClubView(t, A, tc, th) {
         🏆 <b>${esc(t.short)}</b> 공식 클럽하우스 <small style="color:var(--mute)">(2008.03.03 창단)</small>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button type="button" class="cl-btn ghost sm" id="clForceSyncSheet" title="구글 시트에서 최신 데이터 즉시 불러오기" style="font-size:11.5px;padding:3px 8px;color:#0284c7;border-color:#bae6fd">🔄 시트 새로고침</button>
+        <button type="button" class="cl-btn ghost sm" id="clForceSyncSheet" title="Firebase 실시간 DB에서 최신 데이터 즉시 불러오기" style="font-size:11.5px;padding:3px 8px;color:#10b981;border-color:rgba(16,185,129,0.45)">⚡ 실시간 동기화</button>
+        ${isAdmin() ? '<button type="button" class="cl-btn ghost sm" id="clBackupToSheet" title="현재 Firebase 데이터를 구글 시트로 백업" style="font-size:11.5px;padding:3px 8px;color:#0284c7;border-color:#bae6fd">📤 시트 백업</button>' : ''}
         <button type="button" class="cl-btn ghost sm" id="clCopyTeamLink" style="font-size:11.5px;padding:3px 8px">🔗 초대 링크</button>
-        <button type="button" class="cl-btn ghost sm" id="clOpenSheetSync" title="구글 시트 연동" style="font-size:11.5px;padding:3px 8px">⚙️ 시트 연동</button>
       </div>
     </div>
     <div class="club-subtabs-wrap">${sub.html}</div>
@@ -6785,20 +6852,20 @@ function bindTeamClubView(boundTeam) {
         applyCardUi(newSt, ev.rsvp);
 
         ClubStore._rsvpLocks[lockKey] = true;
-        wtShowSyncToast(`⏳ ${pName} 출석을 구글 시트에 저장 중…`, 'loading');
+        wtShowSyncToast(`⏳ ${pName} 출석 저장 중…`, 'loading');
         try {
           const res = await ClubStore.saveRsvp(t, evId, pName, newSt, curData, ev);
           if (res && res.ok) {
             const latestData = ClubStore.getTeamData(t);
             const latestEv = (latestData.events || []).find(x => String(x.id) === String(evId));
             if (latestEv) applyCardUi((latestEv.rsvp || {})[pName] || '', latestEv.rsvp || {});
-            wtShowSyncToast(`✅ ${pName} 출석이 구글 시트에 저장되었습니다!`, 'ok');
+            wtShowSyncToast(`✅ ${pName} 출석이 실시간 저장되었습니다!`, 'ok');
           } else {
             if (curSt) ev.rsvp[pName] = curSt;
             else delete ev.rsvp[pName];
             try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
             applyCardUi(curSt, ev.rsvp);
-            wtShowSyncToast(`⚠️ 시트 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
+            wtShowSyncToast(`⚠️ 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
           }
         } finally {
           delete ClubStore._rsvpLocks[lockKey];
@@ -7403,18 +7470,32 @@ function bindTeamClubView(boundTeam) {
 
   const syncBtn = document.getElementById('clForceSyncSheet');
   if (syncBtn) syncBtn.onclick = async () => {
-    syncBtn.textContent = '⏳ 불러오는 중...';
+    syncBtn.textContent = '⏳ 동기화 중...';
     syncBtn.disabled = true;
     ClubStore._lastSaveAt = 0;
-    try { localStorage.removeItem(ClubStore.key + t.id); } catch(e) {}
     const remoteData = await ClubStore.fetchFromSheet(t, true);
     syncBtn.disabled = false;
     if (remoteData) {
-      syncBtn.textContent = '✓ 동기화 완료!';
-      setTimeout(() => { re(); }, 400);
+      syncBtn.textContent = '✓ 실시간 동기화 완료!';
+      setTimeout(() => { re(); }, 350);
     } else {
-      syncBtn.textContent = '🔄 시트 새로고침';
-      alert('구글 시트 연결을 확인해주세요.');
+      syncBtn.textContent = '⚡ 실시간 동기화';
+      alert('실시간 DB 연결을 확인해주세요.');
+    }
+  };
+  const backupBtn = document.getElementById('clBackupToSheet');
+  if (backupBtn) backupBtn.onclick = async () => {
+    backupBtn.textContent = '⏳ 시트 백업 중...';
+    backupBtn.disabled = true;
+    const ok = await ClubStore.backupToGoogleSheet(t);
+    backupBtn.disabled = false;
+    if (ok) {
+      backupBtn.textContent = '✓ 시트 백업 완료!';
+      wtShowSyncToast('✅ 현재 데이터가 구글 시트에도 백업되었습니다!', 'ok');
+      setTimeout(() => { backupBtn.textContent = '📤 시트 백업'; }, 2200);
+    } else {
+      backupBtn.textContent = '📤 시트 백업';
+      wtShowSyncToast('⚠️ 구글 시트 백업에 실패했습니다.', 'err');
     }
   };
   const sheetBtn = document.getElementById('clOpenSheetSync');
@@ -7566,18 +7647,18 @@ function bindTeamClubView(boundTeam) {
       ClubStore._skipNextSync = true;
       try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
       re();
-      wtShowSyncToast(`⏳ ${curMe}님 투표를 구글 시트에 저장 중…`, 'loading');
+      wtShowSyncToast(`⏳ ${curMe}님 투표 저장 중…`, 'loading');
       try {
         const res = await ClubStore.saveRsvp(t, evId, curMe, nextStatus, curData, ev);
         if (res && res.ok) {
-          wtShowSyncToast(`✅ ${curMe}님 투표가 구글 시트에 저장되었습니다!`, 'ok');
+          wtShowSyncToast(`✅ ${curMe}님 투표가 실시간 저장되었습니다!`, 'ok');
           ClubStore._skipNextSync = true;
           re();
         } else {
           if (prevStatus) ev.rsvp[curMe] = prevStatus;
           else delete ev.rsvp[curMe];
           try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
-          wtShowSyncToast(`⚠️ 시트 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
+          wtShowSyncToast(`⚠️ 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
           ClubStore._skipNextSync = true;
           re();
         }

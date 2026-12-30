@@ -1,4 +1,4 @@
-const WT_CACHE_VER = 'wt-friends-20261230-2';
+const WT_CACHE_VER = 'wt-friends-20261230-3';
 self.addEventListener('install', (e) => {
   self.skipWaiting();
 });

@@ -1,0 +1,484 @@
+rules_version = '2';
+
+// =============================================================================
+// WT프렌즈 (teamId: 'aSEa0076') — Cloud Firestore Security Rules (Prototype)
+// =============================================================================
+//
+// SECURITY ARCHITECTURE & INTENTIONAL NO-AUTH DESIGN TRADE-OFF:
+// - This app is a static GitHub Pages team web app for a 22-member amateur
+//   women's baseball club (WT프렌즈, fixed teamId: 'aSEa0076').
+// - Per application requirements, there is intentionally NO Firebase
+//   Authentication login wall so members can open links directly inside mobile
+//   and KakaoTalk in-app browsers without OAuth login popups (identity relies
+//   on lightweight local profile selection and team PIN UX).
+// - TRADE-OFF: Because `request.auth` is not enforced, any network client that
+//   knows the Firebase project config and teamId 'aSEa0076' can read or modify
+//   documents under /teams/aSEa0076/** within the schema limits below (including
+//   meta/pins and meta/manito).
+// - HARDENING APPLIED:
+//   1. Default deny on all paths outside the 7 explicitly allowed subpaths
+//      under /teams/aSEa0076 (all other teams, root collections, and unknown
+//      subcollections or meta documents are completely denied).
+//   2. Validator Function Pattern enforced on BOTH `create` and `update` to
+//      prevent update-bypass attacks, schema pollution (`hasOnly`), required
+//      field omission (`hasAll`), type juggling, and 1MB DoS payloads.
+//   3. Immutable `id == docId` enforcement on create and update, strict string
+//      length bounds, numeric ranges, URL scheme validation (`https?://`), and
+//      list/map size caps on every field.
+//   4. Deletion blocked on critical metadata documents (`meta/manito`, `meta/pins`).
+// - HOW TO ADD FIREBASE AUTH LATER:
+//   Enable Firebase Auth (e.g., Anonymous Auth + App Check, or Google/Email
+//   Auth with a team member custom claim such as `request.auth.token.teamId == 'aSEa0076'`),
+//   then add `&& isAuthenticated()` (or a custom claim / membership check) to
+//   `isAllowedTeam(teamId)` and enforce owner/admin checks via the auth helpers
+//   included below.
+//
+// =============================================================================
+// Assumed Data Model (Database: (default), Standard Edition)
+// =============================================================================
+//
+// Scope: /teams/{teamId} where teamId == 'aSEa0076' ONLY.
+//
+// 1. Collection: /teams/aSEa0076/events/{eventId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == eventId, 1..80 chars)
+//      - title: string (required, 1..160 chars)
+//      - type: string (required, 1..40 chars)
+//      - date: string (required, 0..20 chars)
+//      - time: string (optional, 0..16 chars)
+//      - venue: string (optional, 0..160 chars)
+//      - note: string (optional, 0..2000 chars)
+//      - rsvp: map (required, <= 60 entries; supports atomic dotted updates)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 2. Collection: /teams/aSEa0076/notices/{noticeId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == noticeId, 1..80 chars)
+//      - title: string (required, 1..160 chars)
+//      - author: string (optional, 0..60 chars)
+//      - cat: string (optional, 0..40 chars)
+//      - body: string (optional, 0..6000 chars)
+//      - date: string (optional, 0..40 chars)
+//      - pinned: bool (optional)
+//      - comments: list (optional, <= 200 items)
+//      - attachments: list (optional, <= 20 items)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 3. Collection: /teams/aSEa0076/setlogs/{setlogId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == setlogId, 1..80 chars)
+//      - author: string (required, 1..60 chars)
+//      - cat: string (optional, 0..60 chars)
+//      - date: string (optional, 0..40 chars)
+//      - swings: number (optional, 0..10000)
+//      - pitches: number (optional, 0..5000)
+//      - drill: string (optional, 0..240 chars)
+//      - memo: string (optional, 0..3000 chars)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 4. Collection: /teams/aSEa0076/missions/{missionId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == missionId, 1..80 chars)
+//      - weekTitle: string (required, 1..160 chars)
+//      - dateRange: string (optional, 0..60 chars)
+//      - tasks: list (optional, <= 20 items)
+//      - stamps: map (required, <= 60 entries; supports atomic dotted updates)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 5. Collection: /teams/aSEa0076/settlements/{settlementId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == settlementId, 1..80 chars)
+//      - title: string (required, 1..160 chars)
+//      - type: string (optional, 0..40 chars)
+//      - startDate: string (optional, 0..20 chars)
+//      - endDate: string (optional, 0..20 chars)
+//      - venue: string (optional, 0..160 chars)
+//      - participants: list (optional, <= 60 items)
+//      - incomes: list (optional, <= 100 items)
+//      - expenses: list (optional, <= 200 items)
+//      - sponsorships: list (optional, <= 100 items)
+//      - notes: string (optional, 0..3000 chars)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 6. Collection: /teams/aSEa0076/gallery/{itemId}
+//    CRUD: read, create, update, delete
+//    Fields:
+//      - id: string (required, immutable, == itemId, 1..100 chars)
+//      - fileId: string (optional, 0..120 chars)
+//      - title: string (optional, 0..240 chars)
+//      - category: string (optional, 0..100 chars)
+//      - name: string (optional, 0..240 chars)
+//      - mimeType: string (optional, 0..100 chars)
+//      - isImage: bool (optional)
+//      - thumbUrl: string (optional, empty or http(s):// URL <= 600 chars)
+//      - viewUrl: string (required, http(s):// URL 1..600 chars)
+//      - downloadUrl: string (optional, empty or http(s):// URL <= 600 chars)
+//      - uploader: string (optional, 0..100 chars)
+//      - date: string (optional, 0..100 chars)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// 7. Singleton Documents: /teams/aSEa0076/meta/{docId} (ONLY 'manito' | 'pins')
+//    CRUD: read, create, update (DELETE DENIED)
+//    - meta/manito:
+//      - eventDate: string (optional, 0..20 chars)
+//      - budgetNote: string (optional, 0..160 chars)
+//      - participants: list (optional, <= 60 items)
+//      - pairs: map (optional, <= 60 entries)
+//      - awards: map (optional, <= 60 entries; supports atomic dotted updates)
+//      - secrets: map (optional, <= 60 entries; supports atomic dotted updates)
+//      - customGuests: list (optional, <= 60 items)
+//      - guestBios: map (optional, <= 60 entries)
+//      - locked: bool (optional)
+//      - matchId: string (optional, 0..80 chars)
+//      - updatedAt: timestamp | non-negative int (optional)
+//    - meta/pins:
+//      - pins: map (required, <= 60 entries; supports atomic dotted updates)
+//      - updatedAt: timestamp | non-negative int (optional)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    // Team scope guard: strictly limit access to WT프렌즈 ('aSEa0076').
+    // Future Firebase Auth hardening pattern:
+    //   function isAuthenticated() { return request.auth != null; }
+    //   function isOwner(userId) { return isAuthenticated() && request.auth.uid == userId; }
+    //   function isAllowedTeam(teamId) {
+    //     return teamId == 'aSEa0076' && isAuthenticated();
+    //   }
+    function isAllowedTeam(teamId) {
+      return teamId == 'aSEa0076';
+    }
+
+    // Schema & diff helpers
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function affectedKeysOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // Type & bounds helpers
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
+    function isValidOptionalNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is number && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalMap(data, field, maxSize) {
+      return !(field in data) || (data[field] is map && data[field].size() <= maxSize);
+    }
+
+    function isValidUrl(url, maxLen) {
+      return url is string &&
+        url.size() >= 1 &&
+        url.size() <= maxLen &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidOptionalUrlOrEmpty(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string && (data[field] == '' || isValidUrl(data[field], maxLen)));
+    }
+
+    function isValidOptionalUpdatedAt(data) {
+      return !('updatedAt' in data) ||
+        data.updatedAt is timestamp ||
+        (data.updatedAt is int && data.updatedAt >= 0);
+    }
+
+    // =========================================================================
+    // Domain Validators (Applied on BOTH create and update)
+    // =========================================================================
+
+    function isValidEvent(eventId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'title', 'type', 'date', 'time', 'venue', 'note', 'rsvp', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'title', 'type', 'date', 'rsvp']) &&
+        isValidString(data.id, 1, 80) &&
+        data.id == eventId &&
+        isValidString(data.title, 1, 160) &&
+        isValidString(data.type, 1, 40) &&
+        isValidString(data.date, 0, 20) &&
+        isValidOptionalString(data, 'time', 0, 16) &&
+        isValidOptionalString(data, 'venue', 0, 160) &&
+        isValidOptionalString(data, 'note', 0, 2000) &&
+        data.rsvp is map &&
+        data.rsvp.size() <= 60 &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidNotice(noticeId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'author', 'cat', 'title', 'body', 'date',
+          'pinned', 'comments', 'attachments', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'title']) &&
+        isValidString(data.id, 1, 80) &&
+        data.id == noticeId &&
+        isValidString(data.title, 1, 160) &&
+        isValidOptionalString(data, 'author', 0, 60) &&
+        isValidOptionalString(data, 'cat', 0, 40) &&
+        isValidOptionalString(data, 'body', 0, 6000) &&
+        isValidOptionalString(data, 'date', 0, 40) &&
+        isValidOptionalBool(data, 'pinned') &&
+        isValidOptionalList(data, 'comments', 200) &&
+        isValidOptionalList(data, 'attachments', 20) &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidSetlog(setlogId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'author', 'cat', 'date', 'swings', 'pitches', 'drill', 'memo', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'author']) &&
+        isValidString(data.id, 1, 80) &&
+        data.id == setlogId &&
+        isValidString(data.author, 1, 60) &&
+        isValidOptionalString(data, 'cat', 0, 60) &&
+        isValidOptionalString(data, 'date', 0, 40) &&
+        isValidOptionalNumber(data, 'swings', 0, 10000) &&
+        isValidOptionalNumber(data, 'pitches', 0, 5000) &&
+        isValidOptionalString(data, 'drill', 0, 240) &&
+        isValidOptionalString(data, 'memo', 0, 3000) &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidMission(missionId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'weekTitle', 'dateRange', 'tasks', 'stamps', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'weekTitle', 'stamps']) &&
+        isValidString(data.id, 1, 80) &&
+        data.id == missionId &&
+        isValidString(data.weekTitle, 1, 160) &&
+        isValidOptionalString(data, 'dateRange', 0, 60) &&
+        isValidOptionalList(data, 'tasks', 20) &&
+        data.stamps is map &&
+        data.stamps.size() <= 60 &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidSettlement(settlementId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'title', 'type', 'startDate', 'endDate', 'venue',
+          'participants', 'incomes', 'expenses', 'sponsorships', 'notes', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'title']) &&
+        isValidString(data.id, 1, 80) &&
+        data.id == settlementId &&
+        isValidString(data.title, 1, 160) &&
+        isValidOptionalString(data, 'type', 0, 40) &&
+        isValidOptionalString(data, 'startDate', 0, 20) &&
+        isValidOptionalString(data, 'endDate', 0, 20) &&
+        isValidOptionalString(data, 'venue', 0, 160) &&
+        isValidOptionalList(data, 'participants', 60) &&
+        isValidOptionalList(data, 'incomes', 100) &&
+        isValidOptionalList(data, 'expenses', 200) &&
+        isValidOptionalList(data, 'sponsorships', 100) &&
+        isValidOptionalString(data, 'notes', 0, 3000) &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidGalleryItem(itemId) {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields([
+          'id', 'fileId', 'title', 'category', 'name', 'mimeType',
+          'isImage', 'thumbUrl', 'viewUrl', 'downloadUrl', 'uploader', 'date', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['id', 'viewUrl']) &&
+        isValidString(data.id, 1, 100) &&
+        data.id == itemId &&
+        isValidOptionalString(data, 'fileId', 0, 120) &&
+        isValidOptionalString(data, 'title', 0, 240) &&
+        isValidOptionalString(data, 'category', 0, 100) &&
+        isValidOptionalString(data, 'name', 0, 240) &&
+        isValidOptionalString(data, 'mimeType', 0, 100) &&
+        isValidOptionalBool(data, 'isImage') &&
+        isValidOptionalUrlOrEmpty(data, 'thumbUrl', 600) &&
+        isValidUrl(data.viewUrl, 600) &&
+        isValidOptionalUrlOrEmpty(data, 'downloadUrl', 600) &&
+        isValidOptionalString(data, 'uploader', 0, 100) &&
+        isValidOptionalString(data, 'date', 0, 100) &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidManito() {
+      let data = request.resource.data;
+      return data.keys().size() >= 1 &&
+        hasOnlyAllowedFields([
+          'eventDate', 'budgetNote', 'participants', 'pairs', 'awards',
+          'secrets', 'customGuests', 'guestBios', 'locked', 'matchId', 'updatedAt'
+        ]) &&
+        isValidOptionalString(data, 'eventDate', 0, 20) &&
+        isValidOptionalString(data, 'budgetNote', 0, 160) &&
+        isValidOptionalList(data, 'participants', 60) &&
+        isValidOptionalMap(data, 'pairs', 60) &&
+        isValidOptionalMap(data, 'awards', 60) &&
+        isValidOptionalMap(data, 'secrets', 60) &&
+        isValidOptionalList(data, 'customGuests', 60) &&
+        isValidOptionalMap(data, 'guestBios', 60) &&
+        isValidOptionalBool(data, 'locked') &&
+        isValidOptionalString(data, 'matchId', 0, 80) &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    function isValidPins() {
+      let data = request.resource.data;
+      return hasOnlyAllowedFields(['pins', 'updatedAt']) &&
+        hasRequiredFields(['pins']) &&
+        data.pins is map &&
+        data.pins.size() <= 60 &&
+        isValidOptionalUpdatedAt(data);
+    }
+
+    // =========================================================================
+    // Default Deny Everything
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // WT프렌즈 Scoped Collections: /teams/{teamId} (ONLY teamId == 'aSEa0076')
+    // =========================================================================
+    match /teams/{teamId} {
+      // Disallow direct reads/writes on the parent /teams/{teamId} document itself.
+      allow read, write: if false;
+
+      // 1. Team Events & Atomic RSVP
+      match /events/{eventId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidEvent(eventId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly(['title', 'type', 'date', 'time', 'venue', 'note', 'rsvp', 'updatedAt']) &&
+          isValidEvent(eventId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 2. Team Notices & Comments
+      match /notices/{noticeId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidNotice(noticeId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly(['author', 'cat', 'title', 'body', 'date', 'pinned', 'comments', 'attachments', 'updatedAt']) &&
+          isValidNotice(noticeId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 3. Training Setlogs
+      match /setlogs/{setlogId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidSetlog(setlogId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly(['author', 'cat', 'date', 'swings', 'pitches', 'drill', 'memo', 'updatedAt']) &&
+          isValidSetlog(setlogId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 4. Weekly Training Missions & Atomic Stamps
+      match /missions/{missionId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidMission(missionId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly(['weekTitle', 'dateRange', 'tasks', 'stamps', 'updatedAt']) &&
+          isValidMission(missionId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 5. Tournament / Event Settlements
+      match /settlements/{settlementId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidSettlement(settlementId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly([
+            'title', 'type', 'startDate', 'endDate', 'venue',
+            'participants', 'incomes', 'expenses', 'sponsorships', 'notes', 'updatedAt'
+          ]) &&
+          isValidSettlement(settlementId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 6. Team Gallery & Drive File References
+      match /gallery/{itemId} {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidGalleryItem(itemId);
+        allow update: if isAllowedTeam(teamId) &&
+          areImmutableFieldsUnchanged(['id']) &&
+          affectedKeysOnly([
+            'fileId', 'title', 'category', 'name', 'mimeType',
+            'isImage', 'thumbUrl', 'viewUrl', 'downloadUrl', 'uploader', 'date', 'updatedAt'
+          ]) &&
+          isValidGalleryItem(itemId);
+        allow delete: if isAllowedTeam(teamId);
+      }
+
+      // 7. Singleton Metadata Documents (ONLY 'manito' and 'pins'; NO delete)
+      match /meta/manito {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidManito();
+        allow update: if isAllowedTeam(teamId) &&
+          affectedKeysOnly([
+            'eventDate', 'budgetNote', 'participants', 'pairs', 'awards',
+            'secrets', 'customGuests', 'guestBios', 'locked', 'matchId', 'updatedAt'
+          ]) &&
+          isValidManito();
+        allow delete: if false;
+      }
+
+      match /meta/pins {
+        allow read: if isAllowedTeam(teamId);
+        allow create: if isAllowedTeam(teamId) && isValidPins();
+        allow update: if isAllowedTeam(teamId) &&
+          affectedKeysOnly(['pins', 'updatedAt']) &&
+          isValidPins();
+        allow delete: if false;
+      }
+    }
+  }
+}

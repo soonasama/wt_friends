@@ -1141,10 +1141,40 @@
     let serverSynced = false;
     let serverCount = 0;
     async function postManitoAction(action, extra) {
-      const url = (window.ClubStore && window.ClubStore.getSheetUrl(teamObj)) || window.WT_GOOGLE_SHEET_URL;
       clubData.manito = manito;
       if (window.ClubStore) window.ClubStore._lastSaveAt = Date.now();
       try { localStorage.setItem('kbsa_club_v20_' + WT_ID, JSON.stringify(clubData)); } catch (e) {}
+
+      // Firebase Firestore 우선 사용 (원자적·실시간 저장)
+      if (window.WT_FB && window.WT_FB.enabled) {
+        try {
+          let updated = null;
+          if (action === 'saveManitoConfig' && extra && extra.manito) {
+            updated = await window.WT_FB.saveManitoConfig(WT_ID, extra.manito);
+          } else if (action === 'resetManito') {
+            updated = await window.WT_FB.resetManito(WT_ID, extra && extra.manito);
+          } else if (action === 'saveManitoAward' && extra && extra.giver && extra.award) {
+            updated = await window.WT_FB.saveManitoAward(WT_ID, extra.giver, extra.award);
+          } else if (action === 'setManitoSecret' && extra && extra.who) {
+            await window.WT_FB.setManitoSecret(WT_ID, extra.who, extra.secret || '');
+          }
+          if (updated) {
+            manito = updated;
+            clubData.manito = updated;
+            try { localStorage.setItem('kbsa_club_v20_' + WT_ID, JSON.stringify(clubData)); } catch (_) {}
+          }
+          serverSynced = true;
+          serverCount = (manito.participants || []).length;
+          return true;
+        } catch (fbErr) {
+          console.warn('[WT_FB] postManitoAction failed:', fbErr);
+          serverSynced = false;
+          alert('⚠️ 실시간 DB 저장 중 오류가 발생했습니다: ' + (fbErr.message || fbErr));
+          return false;
+        }
+      }
+
+      const url = (window.ClubStore && window.ClubStore.getSheetUrl(teamObj)) || window.WT_GOOGLE_SHEET_URL;
       if (!url) return true;
       const bodyStr = JSON.stringify(Object.assign({ action }, extra));
       try {
