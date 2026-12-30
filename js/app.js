@@ -4784,6 +4784,9 @@ function renderTeamClubView(t, A, tc, th) {
             const carList = Object.entries(rsvp).filter(([,v]) => v === 'car');
             const outList = Object.entries(rsvp).filter(([,v]) => v === 'out');
             const tbdList = Object.entries(rsvp).filter(([,v]) => v === 'tbd');
+            const votedSet = new Set([...inList, ...outList, ...tbdList].map(([nm]) => nm));
+            const unvotedList = roster.filter(nm => !votedSet.has(nm));
+            const showUnvoted = !!(UI.showUnvotedMap && UI.showUnvotedMap[ev.id]);
 
             return `
               <div class="ev-card${isPast ? ' is-past' : ''}" style="--tc:${isPast ? '#64748b' : (isVacation ? '#0284c7' : tc)}">
@@ -4847,8 +4850,41 @@ function renderTeamClubView(t, A, tc, th) {
                       <button type="button" class="rsvp-b out ${myStatus==='out'?'on':''}" data-rsvp="${esc(ev.id)}:out">❌ 불참 (${outList.length})</button>
                       <button type="button" class="rsvp-b tbd ${myStatus==='tbd'?'on':''}" data-rsvp="${esc(ev.id)}:tbd">❓ 미정 (${tbdList.length})</button>
                     </div>
-                    <div class="ev-who-grid">
-                      ${inList.length ? inList.map(([nm, st]) => `<span class="ev-pchip ${st}">${st==='car'?'🚗':'✓'} ${esc(nm)}</span>`).join('') : '<span class="sub" style="grid-column:1/-1;text-align:center;padding:8px">아직 참석 투표한 선수가 없습니다. 첫 번째로 참석을 눌러보세요!</span>'}
+                    <div class="ev-roster-sections">
+                      <div class="ev-roster-group">
+                        <div class="ev-roster-label in">⭕ 참석 명단 (${inList.length}명)</div>
+                        <div class="ev-roster-chips">
+                          ${inList.length
+                            ? inList.map(([nm, st]) => `<span class="ev-pchip ${st}">${st==='car'?'🚗':'✓'} ${esc(nm)}</span>`).join('')
+                            : '<span class="sub" style="font-size:12px">아직 참석 투표한 선수가 없습니다.</span>'}
+                        </div>
+                      </div>
+                      ${outList.length ? `
+                      <div class="ev-roster-group">
+                        <div class="ev-roster-label out">❌ 불참 명단 (${outList.length}명)</div>
+                        <div class="ev-roster-chips">
+                          ${outList.map(([nm]) => `<span class="ev-pchip out">✕ ${esc(nm)}</span>`).join('')}
+                        </div>
+                      </div>` : ''}
+                      ${tbdList.length ? `
+                      <div class="ev-roster-group">
+                        <div class="ev-roster-label tbd">❓ 미정 명단 (${tbdList.length}명)</div>
+                        <div class="ev-roster-chips">
+                          ${tbdList.map(([nm]) => `<span class="ev-pchip tbd">? ${esc(nm)}</span>`).join('')}
+                        </div>
+                      </div>` : ''}
+                      <div class="ev-roster-group unvoted">
+                        <button type="button" class="ev-unvoted-toggle" data-toggle-unvoted="${esc(ev.id)}">
+                          <span>⏳ 미투표 인원 (${unvotedList.length}명 / 전체 ${roster.length}명)</span>
+                          <span>${showUnvoted ? '접기 ▴' : '명단 보기 ▾'}</span>
+                        </button>
+                        ${showUnvoted ? `
+                        <div class="ev-roster-chips" style="margin-top:6px">
+                          ${unvotedList.length
+                            ? unvotedList.map(nm => `<span class="ev-pchip unvoted">${esc(nm)}</span>`).join('')
+                            : '<span class="sub" style="font-size:12px;color:#10b981;font-weight:700">🎉 전원 투표를 완료했습니다!</span>'}
+                        </div>` : ''}
+                      </div>
                     </div>
                   `}
                 </div>
@@ -6661,6 +6697,15 @@ function bindTeamClubView(boundTeam) {
   $app.querySelectorAll('[data-toggle-past-events]').forEach(btn => {
     btn.onclick = () => {
       UI.showPastEvents = !UI.showPastEvents;
+      re();
+    };
+  });
+  // 일정별 미투표 인원 명단 접기/펼치기 토글
+  $app.querySelectorAll('[data-toggle-unvoted]').forEach(btn => {
+    btn.onclick = () => {
+      const evId = btn.dataset.toggleUnvoted;
+      UI.showUnvotedMap = UI.showUnvotedMap || {};
+      UI.showUnvotedMap[evId] = !UI.showUnvotedMap[evId];
       re();
     };
   });
