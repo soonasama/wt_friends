@@ -1623,6 +1623,7 @@ V.team.bind=()=>{
   const heroSel = document.getElementById('heroMeSel');
   if (heroSel && _t) {
     heroSel.onchange = () => {
+      ClubStore._skipNextSync = true;
       ClubStore.setMe(_t, heroSel.value);
       const y = window.scrollY; render(); window.scrollTo(0, y);
     };
@@ -1632,7 +1633,7 @@ V.team.bind=()=>{
   const goclub=$app.querySelector('[data-go-club]');if(goclub)goclub.onclick=()=>{UI.teamTab='club';render()};
   const gosum=$app.querySelector('[data-go-sum]');if(gosum)gosum.onclick=()=>{UI.teamTab='sum';render()};
   $app.querySelectorAll('[data-tt]').forEach(b=>b.onclick=()=>{UI.teamTab=b.dataset.tt;const y=window.scrollY;render();window.scrollTo(0,y)});
-  if(UI.teamTab==='club')bindTeamClubView();
+  if(UI.teamTab==='club')bindTeamClubView(_t);
   $app.querySelectorAll('[data-pp]').forEach(b=>b.onclick=()=>{UI.teamPitcher=b.dataset.pp;const y=window.scrollY;render();window.scrollTo(0,y)});
   $app.onclick=e=>{if(e.target.closest('[data-oppclose]')){UI.teamOpp='';render();return}
     const b=e.target.closest('[data-opp]');if(!b)return;e.preventDefault();UI.teamOpp=b.dataset.opp;render();setTimeout(()=>document.getElementById('oppd')?.scrollIntoView({behavior:'smooth',block:'start'}),80)};
@@ -4535,7 +4536,7 @@ document.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const evId = evDelBtn.getAttribute('data-ev-del');
-    const tid = evDelBtn.getAttribute('data-team-id') || localStorage.getItem('kbsa_myteam') || 'aSEa0076';
+    const tid = evDelBtn.getAttribute('data-team-id') || 'aSEa0076';
     const teamObj = Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
     const curData = ClubStore.getTeamData(teamObj);
     curData.events = (curData.events || []).filter(x => String(x.id) !== String(evId));
@@ -4549,7 +4550,7 @@ document.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const ntId = ntDelBtn.getAttribute('data-nt-del');
-    const tid = ntDelBtn.getAttribute('data-team-id') || localStorage.getItem('kbsa_myteam') || 'aSEa0076';
+    const tid = ntDelBtn.getAttribute('data-team-id') || 'aSEa0076';
     const teamObj = Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
     const curData = ClubStore.getTeamData(teamObj);
     curData.notices = (curData.notices || []).filter(x => String(x.id) !== String(ntId));
@@ -4563,7 +4564,7 @@ document.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
     const slId = slDelBtn.getAttribute('data-sl-del');
-    const tid = slDelBtn.getAttribute('data-team-id') || localStorage.getItem('kbsa_myteam') || 'aSEa0076';
+    const tid = slDelBtn.getAttribute('data-team-id') || 'aSEa0076';
     const teamObj = Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
     const curData = ClubStore.getTeamData(teamObj);
     curData.setlogs = (curData.setlogs || []).filter(x => String(x.id) !== String(slId));
@@ -4578,7 +4579,7 @@ document.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!confirm('정말 이 정산서를 삭제하시겠습니까?')) return;
     const stId = stDelBtn.getAttribute('data-st-del');
-    const tid = stDelBtn.getAttribute('data-team-id') || localStorage.getItem('kbsa_myteam') || 'aSEa0076';
+    const tid = stDelBtn.getAttribute('data-team-id') || 'aSEa0076';
     const teamObj = Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
     const curData = ClubStore.getTeamData(teamObj);
     curData.settlements = (curData.settlements || []).filter(x => String(x.id) !== String(stId));
@@ -6552,11 +6553,10 @@ function openClubSheetSyncModal(t) {
   };
 }
 
-function bindTeamClubView() {
+function bindTeamClubView(boundTeam) {
   const {parts} = parse();
-  const myT = localStorage.getItem('kbsa_myteam') || 'aSEa0076';
-  const tid = (parts[0] === 'team' && parts[1]) ? parts[1] : (parts[1] || myT);
-  const t = Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
+  const tid = (boundTeam && boundTeam.id) ? boundTeam.id : ((parts[0] === 'team' && parts[1]) ? parts[1] : 'aSEa0076');
+  const t = boundTeam || Store.team(tid) || Store.team('aSEa0076') || Store.teams[0];
   if (!t) return;
   const me = ClubStore.getMe(t);
   const re = () => { const y = window.scrollY; render(); window.scrollTo(0, y); };
@@ -7199,8 +7199,7 @@ function bindTeamClubView() {
     btnCopyKakao.onclick = () => {
       const card = document.getElementById('settlementReceiptCard');
       if (!card) return;
-      const myT = localStorage.getItem('kbsa_myteam') || 'aSEa0076';
-      const curT = Store.team(myT) || Store.teams[0];
+      const curT = t || Store.team('aSEa0076') || Store.teams[0];
       const curData = ClubStore.getTeamData(curT);
       const st = (curData.settlements || []).find(x => x.id === UI.curSettlementId) || curData.settlements[0];
       if (!st) return;
@@ -7531,10 +7530,18 @@ function bindTeamClubView() {
     btn.onclick = async (e) => {
       e.stopPropagation();
       e.preventDefault();
-      const curMe = ClubStore.getMe(t);
+      const heroSelEl = document.getElementById('heroMeSel') || document.getElementById('clMeSel');
+      let curMe = ClubStore.getMe(t);
+      if (!curMe && heroSelEl && heroSelEl.value) {
+        curMe = heroSelEl.value;
+        ClubStore.setMe(t, curMe);
+      }
       if (!curMe) {
         alert('먼저 상단에서 본인 선수 프로필을 선택해 주세요!');
-        document.getElementById('clMeSel')?.focus();
+        if (heroSelEl) {
+          heroSelEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          heroSelEl.focus();
+        }
         return;
       }
       const rawRsvp = btn.dataset.rsvp || '';
@@ -7858,7 +7865,8 @@ document.getElementById('collected').textContent=Store.meta.collected;
   const ts=Store.teams.filter(t=>!t.combined&&Store.gamesOf(t).length).sort((a,b)=>a.short.localeCompare(b.short,'ko'));
   const bySido={};ts.forEach(t=>(bySido[t.sido]=bySido[t.sido]||[]).push(t));
 
-  let _memTeam='';
+  let _memTeam='aSEa0076';
+  try{localStorage.setItem('kbsa_myteam','aSEa0076')}catch(e){}
   function getMyTeamId(){
     try{return 'aSEa0076'}catch(e){return _memTeam||'aSEa0076'}
   }
