@@ -1659,6 +1659,7 @@
 
     if (window.ClubStore) {
       const remote = await window.ClubStore.fetchFromSheet(teamObj, true);
+      if (!location.hash.startsWith('#/manito')) return;
       if (remote && remote.manito) {
         serverSynced = true;
         serverCount = Array.isArray(remote.manito.participants) ? remote.manito.participants.length : 0;
@@ -1667,9 +1668,11 @@
         fixLegacyGuestName(manito);
       }
     }
+    if (!location.hash.startsWith('#/manito')) return;
     draw();
     if (!core || !box) {
       Promise.all([loadCore(), loadBox()]).then(([c, b]) => {
+        if (!location.hash.startsWith('#/manito')) return;
         core = c; box = b;
         const act = document.activeElement;
         const isTyping = act && (act.tagName === 'INPUT' || act.tagName === 'TEXTAREA' || act.tagName === 'SELECT');

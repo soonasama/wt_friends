@@ -889,3 +889,42 @@ select.wt-arch-sel {
   background: #e2e8f0;
   color: #475569;
 }
+
+/* 시트 저장 상태 토스트 알림 */
+.wt-sync-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 76px;
+  transform: translateX(-50%) translateY(16px);
+  z-index: 9999;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  white-space: nowrap;
+}
+.wt-sync-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+.wt-sync-toast.loading {
+  background: #1e3a8a;
+  border-color: #60a5fa;
+}
+.wt-sync-toast.ok {
+  background: #047857;
+  border-color: #34d399;
+}
+.wt-sync-toast.err {
+  background: #be123c;
+  border-color: #fda4af;
+}

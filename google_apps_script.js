@@ -261,43 +261,149 @@ function doPost(e) {
       } finally { lock3.releaseLock(); }
     }
 
-    // 분기 B: 클럽하우스 데이터 전체 동기화 (action이 'save'이거나 생략된 경우만 허용)
+    // 분기 A-6: 개별 선수 출석/참석 투표 원자적 저장 (LockService + 서버 최신 상태 병합, 1~2초 초고속 처리)
+    if (data.action === 'rsvp' && data.eventId && data.playerName) {
+      var lockRsvp = LockService.getScriptLock();
+      if (!lockRsvp.tryLock(15000)) {
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'error',
+          message: '다른 팀원의 출석을 저장 중입니다. 잠시 후 다시 눌러주세요.'
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+      try {
+        var rRawSheet = getOrCreateSheet(ss, '_CLUB_RAW');
+        var rRawJson = rRawSheet.getRange('A1').getValue();
+        var curClub = null;
+        if (rRawJson) { try { curClub = JSON.parse(rRawJson); } catch(err) { curClub = null; } }
+        curClub = mergeVisibleSheetsIntoData(ss, curClub);
+        curClub.events = Array.isArray(curClub.events) ? curClub.events : [];
+
+        var targetId = String(data.eventId);
+        var targetEv = null;
+        for (var ei = 0; ei < curClub.events.length; ei++) {
+          if (String(curClub.events[ei].id) === targetId) {
+            targetEv = curClub.events[ei];
+            break;
+          }
+        }
+        if (!targetEv && data.eventSnapshot && data.eventSnapshot.id) {
+          targetEv = {
+            id: String(data.eventSnapshot.id),
+            type: data.eventSnapshot.type || '훈련',
+            date: data.eventSnapshot.date || '',
+            time: data.eventSnapshot.time || '10:00',
+            venue: data.eventSnapshot.venue || '',
+            title: data.eventSnapshot.title || '구단 일정',
+            note: data.eventSnapshot.note || '',
+            rsvp: {}
+          };
+          curClub.events.unshift(targetEv);
+        }
+        if (!targetEv) {
+          return ContentService.createTextOutput(JSON.stringify({
+            status: 'error',
+            message: '해당 일정을 시트에서 찾지 못했습니다. 새로고침 후 다시 시도해 주세요.'
+          })).setMimeType(ContentService.MimeType.JSON);
+        }
+
+        targetEv.rsvp = targetEv.rsvp || {};
+        // 기존 빈 문자열("") 찌꺼기 키 정리
+        Object.keys(targetEv.rsvp).forEach(function(k) {
+          var v = targetEv.rsvp[k];
+          if (v !== 'in' && v !== 'car' && v !== 'out' && v !== 'tbd' && v !== 'ok') {
+            delete targetEv.rsvp[k];
+          }
+        });
+
+        var pName = String(data.playerName).trim();
+        var stVal = String(data.status || '').trim();
+        if (stVal === 'in' || stVal === 'car' || stVal === 'out' || stVal === 'tbd' || stVal === 'ok') {
+          targetEv.rsvp[pName] = stVal;
+        } else {
+          delete targetEv.rsvp[pName];
+        }
+
+        var saveClub = Object.assign({}, curClub);
+        delete saveClub.manito;
+        rRawSheet.getRange('A1').setValue(JSON.stringify(saveClub));
+        rRawSheet.getRange('B1').setValue('마지막 업데이트: ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'));
+
+        // 일정·출석부 2개 시트만 일괄 갱신 (다른 시트는 건드리지 않아 초고속)
+        updateEventsSheet(ss, curClub.events);
+        updateAttendanceSheet(ss, curClub.events);
+        SpreadsheetApp.flush();
+
+        return ContentService.createTextOutput(JSON.stringify({
+          status: 'success',
+          message: '출석 투표가 구글 시트에 저장되었습니다.',
+          event: targetEv,
+          events: curClub.events
+        })).setMimeType(ContentService.MimeType.JSON);
+      } finally {
+        lockRsvp.releaseLock();
+      }
+    }
+
+    // 분기 B: 클럽하우스 데이터 전체 동기화 (action이 'save'이거나 생략된 경우만 허용 · 잠금 보호)
     if (data.action && data.action !== 'save') {
       return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: 'Unknown action: ' + data.action }))
         .setMimeType(ContentService.MimeType.JSON);
     }
-    var clubData = data.data || data;
-    var rawSheet = getOrCreateSheet(ss, '_CLUB_RAW');
-    // 마니또 데이터는 일반 저장(분기 B)에서 절대 건드리지 않고 완전 분리
-    
-    // 1) RAW JSON 백업
-    rawSheet.getRange('A1').setValue(JSON.stringify(clubData));
-    rawSheet.getRange('B1').setValue('마지막 업데이트: ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'));
-    
-    // 2) 개별 DB 시트 실시간 자동 갱신
-    if (clubData.events && Array.isArray(clubData.events)) {
-      updateEventsSheet(ss, clubData.events);
-      updateAttendanceSheet(ss, clubData.events);
+    var lockB = LockService.getScriptLock();
+    if (!lockB.tryLock(15000)) {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: '다른 저장 요청을 처리 중입니다. 잠시 후 다시 시도해 주세요.' }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
-    if (clubData.notices && Array.isArray(clubData.notices)) {
-      updateNoticesSheet(ss, clubData.notices);
+    try {
+      var clubData = data.data || data;
+      var rawSheet = getOrCreateSheet(ss, '_CLUB_RAW');
+      // 마니또 데이터는 일반 저장(분기 B)에서 절대 건드리지 않고 완전 분리
+      var saveAll = Object.assign({}, clubData);
+      delete saveAll.manito;
+      if (saveAll.events && Array.isArray(saveAll.events)) {
+        saveAll.events.forEach(function(ev) {
+          if (!ev || !ev.rsvp) return;
+          Object.keys(ev.rsvp).forEach(function(k) {
+            var v = ev.rsvp[k];
+            if (v !== 'in' && v !== 'car' && v !== 'out' && v !== 'tbd' && v !== 'ok') {
+              delete ev.rsvp[k];
+            }
+          });
+        });
+      }
+
+      // 1) RAW JSON 백업
+      rawSheet.getRange('A1').setValue(JSON.stringify(saveAll));
+      rawSheet.getRange('B1').setValue('마지막 업데이트: ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd HH:mm:ss'));
+
+      // 2) 개별 DB 시트 실시간 일괄 갱신
+      if (saveAll.events && Array.isArray(saveAll.events)) {
+        updateEventsSheet(ss, saveAll.events);
+        updateAttendanceSheet(ss, saveAll.events);
+      }
+      if (saveAll.notices && Array.isArray(saveAll.notices)) {
+        updateNoticesSheet(ss, saveAll.notices);
+      }
+      if (saveAll.setlogs && Array.isArray(saveAll.setlogs)) {
+        updateSetlogsSheet(ss, saveAll.setlogs);
+      }
+      if (saveAll.missions && Array.isArray(saveAll.missions)) {
+        updateMissionsSheet(ss, saveAll.missions);
+      }
+      if (saveAll.settlements && Array.isArray(saveAll.settlements)) {
+        updateSettlementsSheet(ss, saveAll.settlements);
+      }
+      if (saveAll.gallery && Array.isArray(saveAll.gallery)) {
+        updateGallerySheet(ss, saveAll.gallery);
+      }
+      // manito 시트는 전용 분기(A-3/A-4)에서만 갱신
+      SpreadsheetApp.flush();
+
+      return ContentService.createTextOutput(JSON.stringify({ status: "success", message: "WT프렌즈 클럽하우스 전체 DB 동기화 완료" }))
+        .setMimeType(ContentService.MimeType.JSON);
+    } finally {
+      lockB.releaseLock();
     }
-    if (clubData.setlogs && Array.isArray(clubData.setlogs)) {
-      updateSetlogsSheet(ss, clubData.setlogs);
-    }
-    if (clubData.missions && Array.isArray(clubData.missions)) {
-      updateMissionsSheet(ss, clubData.missions);
-    }
-    if (clubData.settlements && Array.isArray(clubData.settlements)) {
-      updateSettlementsSheet(ss, clubData.settlements);
-    }
-    if (clubData.gallery && Array.isArray(clubData.gallery)) {
-      updateGallerySheet(ss, clubData.gallery);
-    }
-    // manito 시트는 전용 분기(A-3/A-4)에서만 갱신
-    
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", message: "WT프렌즈 클럽하우스 전체 DB 동기화 완료" }))
-      .setMimeType(ContentService.MimeType.JSON);
 
   } catch(err) {
     return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() }))
@@ -313,21 +419,35 @@ function getOrCreateSheet(ss, name) {
   return sheet;
 }
 
+// 초고속 일괄 시트 쓰기 (appendRow 반복 대신 setValues 1회 호출로 10배 이상 속도 개선)
+function writeSheetRows(sheet, header, rows) {
+  var allRows = [header];
+  if (rows && rows.length) {
+    for (var i = 0; i < rows.length; i++) {
+      allRows.push(rows[i]);
+    }
+  }
+  sheet.clearContents();
+  sheet.getRange(1, 1, allRows.length, header.length).setValues(allRows);
+}
+
 // 1. 일정 및 참석투표 시트
 function updateEventsSheet(ss, events) {
   var sheet = getOrCreateSheet(ss, 'WT_일정_참석투표_DB');
-  sheet.clear();
-  sheet.appendRow(['일정ID', '일정제목', '일정구분', '일시', '장소', '참석수', '불참수', '미정수', '참석자명단', '불참자명단', '미정자명단', '비고']);
+  var header = ['일정ID', '일정제목', '일정구분', '일시', '장소', '참석수', '불참수', '미정수', '참석자명단', '불참자명단', '미정자명단', '비고'];
+  var rows = [];
   if (events && events.length) {
     events.forEach(function(ev) {
       var rsvp = ev.rsvp || {};
       var ins = [], outs = [], tbds = [];
       Object.keys(rsvp).forEach(function(p) {
-        if (rsvp[p] === 'in' || rsvp[p] === 'car' || rsvp[p] === 'ok') ins.push(p);
-        else if (rsvp[p] === 'out') outs.push(p);
-        else if (rsvp[p] === 'tbd') tbds.push(p);
+        var v = rsvp[p];
+        if (v === 'car') ins.push(p + '(차량)');
+        else if (v === 'in' || v === 'ok') ins.push(p);
+        else if (v === 'out') outs.push(p);
+        else if (v === 'tbd') tbds.push(p);
       });
-      sheet.appendRow([
+      rows.push([
         ev.id || '',
         ev.title || '',
         ev.type || '',
@@ -343,17 +463,18 @@ function updateEventsSheet(ss, events) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 // 2. 공지 커뮤니티 시트
 function updateNoticesSheet(ss, notices) {
   var sheet = getOrCreateSheet(ss, 'WT_공지_커뮤니티_DB');
-  sheet.clear();
-  sheet.appendRow(['공지ID', '작성자', '제목', '내용', '작성일시', '댓글수', '댓글목록']);
+  var header = ['공지ID', '작성자', '제목', '내용', '작성일시', '댓글수', '댓글목록'];
+  var rows = [];
   if (notices && notices.length) {
     notices.forEach(function(nt) {
       var cmtTexts = (nt.comments || []).map(function(c) { return c.author + ': ' + c.text + ' (' + c.date + ')'; }).join('\n');
-      sheet.appendRow([
+      rows.push([
         nt.id || '',
         nt.author || '',
         nt.title || '',
@@ -364,16 +485,17 @@ function updateNoticesSheet(ss, notices) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 // 3. 훈련 셋로그 시트
 function updateSetlogsSheet(ss, setlogs) {
   var sheet = getOrCreateSheet(ss, 'WT_훈련_셋로그_DB');
-  sheet.clear();
-  sheet.appendRow(['작성일시', '선수명', '훈련분류', '스윙타격수', '투구수', '핵심루틴훈련', '훈련메모_피드백', '고유ID']);
+  var header = ['작성일시', '선수명', '훈련분류', '스윙타격수', '투구수', '핵심루틴훈련', '훈련메모_피드백', '고유ID'];
+  var rows = [];
   if (setlogs && setlogs.length) {
     setlogs.forEach(function(sl) {
-      sheet.appendRow([
+      rows.push([
         sl.date || '',
         sl.author || '',
         sl.cat || '',
@@ -385,13 +507,14 @@ function updateSetlogsSheet(ss, setlogs) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 // 4. 주간 미션 스탬프 시트
 function updateMissionsSheet(ss, missions) {
   var sheet = getOrCreateSheet(ss, 'WT_주간미션_스탬프_DB');
-  sheet.clear();
-  sheet.appendRow(['주차/미션ID', '미션제목', '기간', '훈련항목', '인증완료선수수', '달성선수명단', '달성률']);
+  var header = ['주차/미션ID', '미션제목', '기간', '훈련항목', '인증완료선수수', '달성선수명단', '달성률'];
+  var rows = [];
   if (missions && missions.length) {
     missions.forEach(function(m) {
       var stamps = m.stamps || {};
@@ -399,7 +522,7 @@ function updateMissionsSheet(ss, missions) {
       var taskDesc = (m.tasks || []).map(function(t){ return t.title + '(' + t.goal + ')'; }).join(' | ');
       var mList = members.map(function(name){ return name + '(' + (stamps[name]||[]).length + ')'; }).join(', ');
       var pct = Math.round((members.length / 22) * 100) + '%';
-      sheet.appendRow([
+      rows.push([
         m.id || '',
         m.weekTitle || '',
         m.dateRange || '',
@@ -410,19 +533,29 @@ function updateMissionsSheet(ss, missions) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 // 5. 출석부 통계 시트 (RSVP 누적 기반)
 function updateAttendanceSheet(ss, events) {
   var sheet = getOrCreateSheet(ss, 'WT_출석부_통계_DB');
-  sheet.clear();
-  sheet.appendRow(['순위', '선수명', '총일정수', '참석횟수', '카풀지원', '불참', '출석률(%)', '성실등급', '수상구분']);
+  var header = ['순위', '선수명', '총일정수', '참석횟수', '카풀지원', '불참', '출석률(%)', '성실등급', '수상구분'];
   
   var roster = [
     '전순아', '전광숙', '정은경', '민정현', '안장우', '조우림',
     '최수남', '류이슬', '이정은', '조보영', '송백설', '원미리', '박세영', '이은숙',
     '서희숙', '구민경', '황지민', '이선희', '김설빈', '이수정'
   ];
+  // 투표 기록에 등장한 추가 선수/코칭스태프도 누락 없이 포함
+  (events || []).forEach(function(ev) {
+    var rsvp = ev && ev.rsvp ? ev.rsvp : {};
+    Object.keys(rsvp).forEach(function(nm) {
+      var v = rsvp[nm];
+      if ((v === 'in' || v === 'car' || v === 'ok' || v === 'out' || v === 'tbd') && roster.indexOf(nm) === -1) {
+        roster.push(nm);
+      }
+    });
+  });
   
   var totalEv = events ? events.length : 1;
   if (!totalEv) totalEv = 1;
@@ -439,7 +572,7 @@ function updateAttendanceSheet(ss, events) {
     return { name: name, att: att, car: car, abs: abs, rate: rate };
   }).sort(function(a, b){ return b.rate - a.rate || b.att - a.att; });
   
-  stats.forEach(function(s, idx) {
+  var rows = stats.map(function(s, idx) {
     var rank = idx + 1;
     var grade = s.rate >= 90 ? 'S급' : (s.rate >= 75 ? 'A급' : 'B급');
     var award = '';
@@ -447,22 +580,20 @@ function updateAttendanceSheet(ss, events) {
     else if (rank === 2) award = '🥈 성실상 (2위)';
     else if (rank === 3) award = '🥉 성실상 (3위)';
     else if (s.rate >= 80) award = '우수출석';
-    
-    sheet.appendRow([
-      rank, s.name, totalEv, s.att, s.car, s.abs, s.rate, grade, award
-    ]);
+    return [rank, s.name, totalEv, s.att, s.car, s.abs, s.rate, grade, award];
   });
+  writeSheetRows(sheet, header, rows);
 }
 
 // 6. 정산 회계 DB 시트
 function updateSettlementsSheet(ss, settlements) {
   var sheet = getOrCreateSheet(ss, 'WT_정산_회계_DB');
-  sheet.clear();
-  sheet.appendRow([
+  var header = [
     '정산ID', '정산제목', '행사구분', '시작일', '종료일', '장소', 
     '참석인원수', '참석자명단', '총수입금액', '총지출금액', '최종잔액', 
     '지출상세내역(JSON)', '찬조및협찬내역', '비고'
-  ]);
+  ];
+  var rows = [];
   if (settlements && settlements.length) {
     settlements.forEach(function(st) {
       var partStr = (st.participants || []).join(', ');
@@ -470,7 +601,7 @@ function updateSettlementsSheet(ss, settlements) {
       var totalExp = (st.expenses || []).reduce(function(a, b){ return a + (Number(b.amount)||0); }, 0);
       var bal = totalInc - totalExp;
       var sponStr = (st.sponsorships || []).map(function(s){ return s.person + ': ' + s.item; }).join('\n');
-      sheet.appendRow([
+      rows.push([
         st.id || ('ST_' + Utilities.formatDate(new Date(), 'GMT+9', 'yyyyMMdd_HHmmss')),
         st.title || '',
         st.type || '공식대회',
@@ -488,6 +619,7 @@ function updateSettlementsSheet(ss, settlements) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 // =========================================================================
@@ -778,11 +910,11 @@ function mergeVisibleSheetsIntoData(ss, data) {
 // 8. 팀 갤러리 시트
 function updateGallerySheet(ss, gallery) {
   var sheet = getOrCreateSheet(ss, 'WT_갤러리_DB');
-  sheet.clear();
-  sheet.appendRow(['파일ID', '제목', '분류', '파일명', '파일형식', '미리보기URL', '원본URL', '업로더', '등록일시']);
+  var header = ['파일ID', '제목', '분류', '파일명', '파일형식', '미리보기URL', '원본URL', '업로더', '등록일시'];
+  var rows = [];
   if (gallery && gallery.length) {
     gallery.forEach(function(g) {
-      sheet.appendRow([
+      rows.push([
         g.id || g.fileId || '',
         g.title || g.name || '',
         g.category || '일반',
@@ -795,14 +927,15 @@ function updateGallerySheet(ss, gallery) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 
 // 9. 연말총회 마니또 시트
 function updateManitoSheet(ss, manito) {
   var sheet = getOrCreateSheet(ss, 'WT_마니또_2026_DB');
-  sheet.clear();
-  sheet.appendRow(['작성자(마니또)', '받는사람(대상)', '상장제목', '상장문구', '수정일시', '행사일']);
+  var header = ['작성자(마니또)', '받는사람(대상)', '상장제목', '상장문구', '수정일시', '행사일'];
+  var rows = [];
   if (manito && Array.isArray(manito.participants)) {
     var pairs = manito.pairs || {};
     var awards = manito.awards || {};
@@ -810,7 +943,7 @@ function updateManitoSheet(ss, manito) {
     manito.participants.forEach(function(giver) {
       var target = pairs[giver] || '';
       var aw = awards[giver] || {};
-      sheet.appendRow([
+      rows.push([
         giver,
         target,
         aw.title || '',
@@ -820,6 +953,7 @@ function updateManitoSheet(ss, manito) {
       ]);
     });
   }
+  writeSheetRows(sheet, header, rows);
 }
 
 

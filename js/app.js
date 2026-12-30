@@ -4028,6 +4028,26 @@ function openClubAwardStudio(teamId) {
 const WT_GAS_URL = 'https://script.google.com/macros/s/AKfycbxfUMGdrtriUPlCTRoE442KTiq3A_vhAN4OqLFNoSXZjNipzs3SipPfV_UfvXGhGgGV/exec';
 window.WT_GOOGLE_SHEET_URL = WT_GAS_URL;
 
+function wtShowSyncToast(msg, kind) {
+  try {
+    let el = document.getElementById('wtSyncToast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'wtSyncToast';
+      el.className = 'wt-sync-toast';
+      document.body.appendChild(el);
+    }
+    clearTimeout(el._timer);
+    el.className = 'wt-sync-toast show ' + (kind || 'loading');
+    el.textContent = msg;
+    if (kind === 'ok' || kind === 'err') {
+      el._timer = setTimeout(() => {
+        el.classList.remove('show');
+      }, kind === 'err' ? 4200 : 2400);
+    }
+  } catch (e) {}
+}
+
 const ClubStore = {
 
   key: 'kbsa_club_v20_',
@@ -4035,6 +4055,8 @@ const ClubStore = {
   meKey: 'kbsa_me_player_',
   sheetUrlKey: 'kbsa_sheet_api_url_',
   _isSyncing: false,
+  _savingCount: 0,
+  _rsvpLocks: {},
   _lastSaveAt: 0,
   _skipNextSync: false,
 
@@ -4069,18 +4091,128 @@ const ClubStore = {
   async syncToSheet(team, data) {
     const url = this.getSheetUrl(team);
     if (!url) return false;
+    this._savingCount++;
+    this._lastSaveAt = Date.now();
+    const payload = JSON.stringify({ action: 'save', teamId: team.id, data });
     try {
-      // mode: 'no-cors' prevents browser CORS redirect errors on Google Apps Script POST
-      await fetch(url, {
+      const res = await fetch(url, {
         method: 'POST',
-        mode: 'no-cors',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'save', teamId: team.id, data })
+        body: payload
       });
-      return true;
-    } catch(e) {
-      console.warn('Google Sheet sync failed:', e);
+      if (res.ok) {
+        try {
+          const j = await res.json();
+          if (j && j.status === 'error') {
+            console.warn('Google Sheet save error:', j.message);
+            return false;
+          }
+        } catch (_) {}
+        return true;
+      }
       return false;
+    } catch(e) {
+      // CORS 리다이렉트 제한 브라우저(일부 인앱 브라우저)에서는 no-cors 폴백
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: payload
+        });
+        return true;
+      } catch (e2) {
+        console.warn('Google Sheet sync failed:', e2);
+        return false;
+      }
+    } finally {
+      this._savingCount = Math.max(0, this._savingCount - 1);
+      this._lastSaveAt = Date.now();
+    }
+  },
+
+  async saveRsvp(team, evId, playerName, newStatus, curData, evSnapshot) {
+    this._lastSaveAt = Date.now();
+    const copy = Object.assign({}, curData);
+    delete copy.manito;
+    const persistLocal = (obj) => {
+      try {
+        const prevRaw = localStorage.getItem(this.key + team.id);
+        const localSave = Object.assign({}, obj);
+        if (prevRaw) {
+          const prevObj = JSON.parse(prevRaw);
+          if (prevObj && prevObj.manito) localSave.manito = prevObj.manito;
+        }
+        localStorage.setItem(this.key + team.id, JSON.stringify(localSave));
+      } catch (e) {}
+    };
+    persistLocal(copy);
+
+    const url = this.getSheetUrl(team);
+    if (!url) return { ok: true, mode: 'local' };
+
+    this._savingCount++;
+    this._lastSaveAt = Date.now();
+    const rsvpBody = JSON.stringify({
+      action: 'rsvp',
+      teamId: team.id,
+      eventId: String(evId),
+      playerName: String(playerName),
+      status: String(newStatus || ''),
+      eventSnapshot: evSnapshot || null
+    });
+
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: rsvpBody
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.status === 'success') {
+          if (Array.isArray(json.events)) {
+            copy.events = this.sanitizeEvents(json.events);
+            persistLocal(copy);
+          }
+          return { ok: true, mode: 'rsvp', events: copy.events };
+        }
+        // 구버전 Apps Script가 아직 배포 중인 경우(Unknown action: rsvp) 기존 save로 자동 호환 폴백
+        if (json && json.status === 'error' && /Unknown action/i.test(String(json.message || ''))) {
+          const legacyOk = await this.syncToSheet(team, copy);
+          return { ok: legacyOk, mode: 'legacy_save', message: legacyOk ? '' : '시트 저장에 실패했습니다.' };
+        }
+        return { ok: false, message: (json && json.message) || '구글 시트 저장에 실패했습니다.' };
+      }
+      return { ok: false, message: '서버 응답 오류 (' + res.status + ')' };
+    } catch (e) {
+      // 일부 인앱 브라우저 CORS 제한 시 no-cors 전송 후 실제 반영 검증
+      try {
+        await fetch(url, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: rsvpBody
+        });
+        await new Promise(r => setTimeout(r, 1800));
+        const verify = await this.fetchFromSheet(team, true);
+        if (verify && Array.isArray(verify.events)) {
+          const sv = verify.events.find(x => String(x.id) === String(evId));
+          const svStatus = sv && sv.rsvp ? (sv.rsvp[playerName] || '') : '';
+          if (sv && svStatus === String(newStatus || '')) {
+            return { ok: true, mode: 'rsvp_nocors', events: verify.events };
+          }
+        }
+        // 구버전 Apps Script가 rsvp를 무시했을 가능성 → 전체 save로 1회 폴백
+        const legacyOk = await this.syncToSheet(team, copy);
+        return { ok: legacyOk, mode: 'legacy_fallback' };
+      } catch (e2) {
+        console.warn('RSVP sync failed:', e2);
+        return { ok: false, message: '네트워크 연결을 확인해 주세요.' };
+      }
+    } finally {
+      this._savingCount = Math.max(0, this._savingCount - 1);
+      this._lastSaveAt = Date.now();
     }
   },
 
@@ -4093,8 +4225,8 @@ const ClubStore = {
       const res = await fetch(`${url}${sep}action=get&teamId=${encodeURIComponent(team.id)}&t=${Date.now()}`);
       if (!res.ok) return null;
       const json = await res.json();
-      if (!force && (this._lastSaveAt > reqStart || (Date.now() - this._lastSaveAt) < 6000)) {
-        return null; // 방금 저장한 로컬 변경사항 보호 (레이스 컨디션 방지)
+      if (!force && (this._savingCount > 0 || this._lastSaveAt > reqStart || (Date.now() - this._lastSaveAt) < 10000)) {
+        return null; // 저장 진행 중이거나 방금 저장한 로컬 변경사항 보호 (레이스 컨디션 방지)
       }
       if (json && json.status === 'success' && json.data) {
         const d = json.data;
@@ -4480,7 +4612,7 @@ function renderTeamClubView(t, A, tc, th) {
 
   // 실시간 구글 시트 백그라운드 자동 동기화 (앱 열릴 때 시트의 최신 상태를 즉시 로드)
   if (ClubStore._skipNextSync) { ClubStore._skipNextSync = false; }
-  else if (ClubStore.getSheetUrl(t) && !ClubStore._isSyncing && (Date.now() - (ClubStore._lastSaveAt || 0) > 6000)) {
+  else if (ClubStore.getSheetUrl(t) && ClubStore._savingCount === 0 && !ClubStore._isSyncing && (Date.now() - (ClubStore._lastSaveAt || 0) > 10000)) {
     ClubStore._isSyncing = true;
     setTimeout(() => {
       ClubStore.fetchFromSheet(t).then(remoteData => {
@@ -6555,10 +6687,7 @@ function bindTeamClubView() {
           venue,
           title,
           note,
-          rsvp: {
-            '전순아': 'in', '정은경': 'in', '안장우': 'in', '민정현': 'in', '서희숙': 'in',
-            '황지민': 'in', '이은숙': 'in', '구민경': 'in', '이수정': 'in', '류이슬': 'in'
-          }
+          rsvp: {}
         };
         curData.events.unshift(newEv);
         alert(`선택하신 날짜(${selDate})에 새 일정이 등록되었습니다!`);
@@ -6579,78 +6708,101 @@ function bindTeamClubView() {
     };
   }
 
-  // 출석 체크 버튼 클릭 (참석/카풀/불참) - 선수 본인 PIN 인증 + DOM 직접 실시간 갱신 & 구글 시트 동기화
+  // 출석 체크 버튼 클릭 (참석/카풀/불참) - 선수 본인 PIN 인증 + 원자적 시트 저장 + 연타 방지
   $app.querySelectorAll('[data-attend-chk]').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
       e.preventDefault();
       const [evId, pName, action] = btn.dataset.attendChk.split(':');
-      const runAttendUpdate = () => {
+      const runAttendUpdate = async () => {
+        const lockKey = String(evId) + ':' + pName;
+        if (ClubStore._rsvpLocks[lockKey]) {
+          wtShowSyncToast('⏳ 방금 누른 출석을 시트에 저장 중입니다…', 'loading');
+          return;
+        }
         const curData = ClubStore.getTeamData(t);
-      const ev = (curData.events || []).find(x => String(x.id) === String(evId));
-      if (!ev) return;
+        const ev = (curData.events || []).find(x => String(x.id) === String(evId));
+        if (!ev) return;
 
-      ev.rsvp = ev.rsvp || {};
-      const curSt = ev.rsvp[pName] || '';
-      let newSt = curSt;
+        ev.rsvp = ev.rsvp || {};
+        const curSt = ev.rsvp[pName] || '';
+        let newSt = curSt;
 
-      if (action === 'in') {
-        // [✓ 참석] 클릭: 이미 참석이면 토글 해제, 카풀 중이면 일반 참석으로 전환, 그 외엔 참석 설정
-        if (curSt === 'in') newSt = '';
-        else if (curSt === 'car') newSt = 'in';
-        else newSt = 'in';
-      } else if (action === 'car') {
-        // [🚗 카풀] 클릭 (카풀은 곧 참석!): 이미 카풀이면 카풀 끄고 참석('in') 유지, 그 외엔 참석+카풀('car') 동시 활성화
-        if (curSt === 'car') newSt = 'in';
-        else newSt = 'car';
-      } else if (action === 'out') {
-        // [✕ 불참] 클릭: 이미 불참이면 토글 해제, 그 외엔 불참 설정 (참석·카풀 모두 끔)
-        if (curSt === 'out') newSt = '';
-        else newSt = 'out';
-      }
-
-      ev.rsvp[pName] = newSt;
-      ClubStore.saveTeamData(t, curData); // 브라우저 로컬 저장 + 구글 시트 클라우드 DB 즉시 전송
-
-      // DOM 인라인 실시간 갱신 (화면 흔들림 / 스크롤 점프 완전 방지)
-      const card = btn.closest('[data-attend-card]');
-      if (card) {
-        const isAttending = (newSt === 'in' || newSt === 'car');
-        const isCarpool = (newSt === 'car');
-        const isAbsent = (newSt === 'out');
-
-        const btnIn = card.querySelector(`[data-attend-chk$=":in"]`);
-        const btnCar = card.querySelector(`[data-attend-chk$=":car"]`);
-        const btnOut = card.querySelector(`[data-attend-chk$=":out"]`);
-
-        if (btnIn) {
-          btnIn.className = `cl-btn sm ${isAttending ? 'pri btn-action-green' : 'ghost'}`;
-          btnIn.style.background = isAttending ? '#10b981' : '';
-          btnIn.style.color = isAttending ? '#ffffff' : '';
+        if (action === 'in') {
+          if (curSt === 'in') newSt = '';
+          else if (curSt === 'car') newSt = 'in';
+          else newSt = 'in';
+        } else if (action === 'car') {
+          if (curSt === 'car') newSt = 'in';
+          else newSt = 'car';
+        } else if (action === 'out') {
+          if (curSt === 'out') newSt = '';
+          else newSt = 'out';
         }
-        if (btnCar) {
-          btnCar.className = `cl-btn sm ${isCarpool ? 'pri' : 'ghost'}`;
-          btnCar.style.background = isCarpool ? '#0284c7' : '';
-          btnCar.style.color = isCarpool ? '#ffffff' : '';
-          btnCar.style.borderColor = isCarpool ? '#0284c7' : '';
-        }
-        if (btnOut) {
-          btnOut.className = `cl-btn sm ${isAbsent ? 'pri' : 'ghost'}`;
-          btnOut.style.background = isAbsent ? '#e11d48' : '';
-          btnOut.style.color = isAbsent ? '#ffffff' : '';
-          btnOut.style.borderColor = isAbsent ? '#e11d48' : '';
-        }
-      }
 
-      // 상단 참석/불참 카운트 실시간 업데이트
-      const rsvpVals = Object.values(ev.rsvp);
-      const inCount = rsvpVals.filter(v => v === 'in' || v === 'car').length;
-      const carCount = rsvpVals.filter(v => v === 'car').length;
-      const outCount = rsvpVals.filter(v => v === 'out').length;
-      const countEl = document.getElementById('attendHeaderCountDisplay');
-      if (countEl) {
-        countEl.innerHTML = `참석: <b style="color:#10b981">${inCount}명</b>${carCount ? ` (🚗카풀 ${carCount}명)` : ''} · 불참: <b style="color:#ef4444">${outCount}명</b>`;
-      }
+        const applyCardUi = (stVal, rsvpMap) => {
+          const card = btn.closest('[data-attend-card]');
+          if (card) {
+            const isAttending = (stVal === 'in' || stVal === 'car');
+            const isCarpool = (stVal === 'car');
+            const isAbsent = (stVal === 'out');
+
+            const btnIn = card.querySelector(`[data-attend-chk$=":in"]`);
+            const btnCar = card.querySelector(`[data-attend-chk$=":car"]`);
+            const btnOut = card.querySelector(`[data-attend-chk$=":out"]`);
+
+            if (btnIn) {
+              btnIn.className = `cl-btn sm ${isAttending ? 'pri btn-action-green' : 'ghost'}`;
+              btnIn.style.background = isAttending ? '#10b981' : '';
+              btnIn.style.color = isAttending ? '#ffffff' : '';
+            }
+            if (btnCar) {
+              btnCar.className = `cl-btn sm ${isCarpool ? 'pri' : 'ghost'}`;
+              btnCar.style.background = isCarpool ? '#0284c7' : '';
+              btnCar.style.color = isCarpool ? '#ffffff' : '';
+              btnCar.style.borderColor = isCarpool ? '#0284c7' : '';
+            }
+            if (btnOut) {
+              btnOut.className = `cl-btn sm ${isAbsent ? 'pri' : 'ghost'}`;
+              btnOut.style.background = isAbsent ? '#e11d48' : '';
+              btnOut.style.color = isAbsent ? '#ffffff' : '';
+              btnOut.style.borderColor = isAbsent ? '#e11d48' : '';
+            }
+          }
+
+          const rsvpVals = Object.values(rsvpMap || {});
+          const inCount = rsvpVals.filter(v => v === 'in' || v === 'car' || v === 'ok').length;
+          const carCount = rsvpVals.filter(v => v === 'car').length;
+          const outCount = rsvpVals.filter(v => v === 'out').length;
+          const countEl = document.getElementById('attendHeaderCountDisplay');
+          if (countEl) {
+            countEl.innerHTML = `참석: <b style="color:#10b981">${inCount}명</b>${carCount ? ` (🚗카풀 ${carCount}명)` : ''} · 불참: <b style="color:#ef4444">${outCount}명</b>`;
+          }
+        };
+
+        if (newSt) ev.rsvp[pName] = newSt;
+        else delete ev.rsvp[pName];
+        applyCardUi(newSt, ev.rsvp);
+
+        ClubStore._rsvpLocks[lockKey] = true;
+        wtShowSyncToast(`⏳ ${pName} 출석을 구글 시트에 저장 중…`, 'loading');
+        try {
+          const res = await ClubStore.saveRsvp(t, evId, pName, newSt, curData, ev);
+          if (res && res.ok) {
+            const latestData = ClubStore.getTeamData(t);
+            const latestEv = (latestData.events || []).find(x => String(x.id) === String(evId));
+            if (latestEv) applyCardUi((latestEv.rsvp || {})[pName] || '', latestEv.rsvp || {});
+            wtShowSyncToast(`✅ ${pName} 출석이 구글 시트에 저장되었습니다!`, 'ok');
+          } else {
+            if (curSt) ev.rsvp[pName] = curSt;
+            else delete ev.rsvp[pName];
+            try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
+            applyCardUi(curSt, ev.rsvp);
+            wtShowSyncToast(`⚠️ 시트 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
+          }
+        } finally {
+          delete ClubStore._rsvpLocks[lockKey];
+        }
       };
       if (!isPlayerAuthed(t, pName)) {
         openPlayerPinModal(t, pName, runAttendUpdate);
@@ -7376,7 +7528,7 @@ function bindTeamClubView() {
   };
 
   $app.querySelectorAll('[data-rsvp]').forEach(btn => {
-    btn.onclick = (e) => {
+    btn.onclick = async (e) => {
       e.stopPropagation();
       e.preventDefault();
       const curMe = ClubStore.getMe(t);
@@ -7389,13 +7541,42 @@ function bindTeamClubView() {
       const sepIdx = rawRsvp.lastIndexOf(':');
       const evId = sepIdx >= 0 ? rawRsvp.slice(0, sepIdx) : rawRsvp;
       const status = sepIdx >= 0 ? rawRsvp.slice(sepIdx + 1) : 'in';
+      const lockKey = String(evId) + ':' + curMe;
+      if (ClubStore._rsvpLocks[lockKey]) {
+        wtShowSyncToast('⏳ 방금 누른 투표를 시트에 저장 중입니다…', 'loading');
+        return;
+      }
       const curData = ClubStore.getTeamData(t);
       const ev = (curData.events || []).find(x => String(x.id) === String(evId));
       if (!ev) return;
       ev.rsvp = ev.rsvp || {};
-      ev.rsvp[curMe] = ev.rsvp[curMe] === status ? '' : status;
-      ClubStore.saveTeamData(t, curData);
+      const prevStatus = ev.rsvp[curMe] || '';
+      const nextStatus = prevStatus === status ? '' : status;
+      if (nextStatus) ev.rsvp[curMe] = nextStatus;
+      else delete ev.rsvp[curMe];
+
+      ClubStore._rsvpLocks[lockKey] = true;
+      ClubStore._skipNextSync = true;
+      try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
       re();
+      wtShowSyncToast(`⏳ ${curMe}님 투표를 구글 시트에 저장 중…`, 'loading');
+      try {
+        const res = await ClubStore.saveRsvp(t, evId, curMe, nextStatus, curData, ev);
+        if (res && res.ok) {
+          wtShowSyncToast(`✅ ${curMe}님 투표가 구글 시트에 저장되었습니다!`, 'ok');
+          ClubStore._skipNextSync = true;
+          re();
+        } else {
+          if (prevStatus) ev.rsvp[curMe] = prevStatus;
+          else delete ev.rsvp[curMe];
+          try { localStorage.setItem(ClubStore.key + t.id, JSON.stringify(curData)); } catch (_) {}
+          wtShowSyncToast(`⚠️ 시트 저장 실패: ${(res && res.message) || '다시 시도해 주세요'}`, 'err');
+          ClubStore._skipNextSync = true;
+          re();
+        }
+      } finally {
+        delete ClubStore._rsvpLocks[lockKey];
+      }
     };
   });
 
